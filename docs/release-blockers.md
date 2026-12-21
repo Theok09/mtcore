@@ -54,6 +54,19 @@ Closed in this phase, with the evidence next to them:
 - A million-request run and a concurrency sweep from 8 to 1024 requests in flight,
   recorded in `docs/benchmarks.md`.
 
+Closed since the last pass:
+
+- Timeouts inside the concurrent engine are resolved through `msgs_state_req`
+  before they are reported, so a lost response and an unanswered request are no
+  longer conflated: a request the server has is waited for, one it never got is
+  retransmitted, and only an unanswerable status becomes `Unconfirmed`.
+- `clear_stubs` refuses to delete a temporary file younger than a grace period, so
+  a sweeper running in one process cannot remove the file another process is
+  writing.
+- Sealed persistence uses a fresh 24-byte nonce per save, proven by a test that
+  rejects a repeat, and the key is caller-supplied: it is never derived from the
+  session and rotating it means re-saving.
+
 Open and blocking:
 
 | blocker | why it blocks | what it needs |
@@ -64,7 +77,8 @@ Open and blocking:
 | DC migration | the client reports `Migration { dc }` and stops | connect-to-target-DC, `exportAuthorization`/`importAuthorization`, and a test that moves an account |
 | Update handling | `updates`/`updatesCombined` are handed to the caller undecoded | sequence handling, gap detection and a stored-difference test |
 | Session persistence across process restart | `ResumeState` is in memory only | a versioned on-disk format with the same validation as in memory |
-| Sustained stress against a real connection | the loopback harness reaches 20,000 requests and is parameterised, but a long-lived run against Telegram itself has not happened | a machine that can run `MTCORE_STRESS_REQUESTS=1000000` against a real peer and report p50/p95/p99/p999, RSS and CPU |
+| Partially processed containers, mixed states, out-of-order responses | the engine now asks for status on timeout and resends what is missing, but the deterministic test that proves it needs a transport-level injection point rather than a timing-dependent mock | a fault-injection layer under the transport |
+| Sustainned stress against a real connection | the loopback harness reaches 20,000 requests and is parameterised, but a long-lived run against Telegram itself has not happened | a machine that can run `MTCORE_STRESS_REQUESTS=1000000` against a real peer and report p50/p95/p99/p999, RSS and CPU |
 | Seven-day soak | never attempted | a machine that can stay up, with the stress harness running |
 | TDLib differential benchmark | no TDLib build exists here | a container image with a pinned TDLib and a like-for-like harness |
 

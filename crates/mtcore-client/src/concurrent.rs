@@ -26,6 +26,7 @@ struct Command {
 struct Waiting {
     reply: Sender<Outcome>,
     deadline: Instant,
+    window: Duration,
     bytes: usize,
 }
 
@@ -340,6 +341,7 @@ fn dispatch_batch(client: &mut MtProtoClient, state: &mut InFlight, batch: &mut 
                     Waiting {
                         reply: command.reply.clone(),
                         deadline: Instant::now() + command.timeout,
+                        window: command.timeout,
                         bytes: command.body.len(),
                     },
                 );
@@ -382,6 +384,7 @@ fn dispatch_one(client: &mut MtProtoClient, state: &mut InFlight, command: &Comm
         Waiting {
             reply: command.reply.clone(),
             deadline: Instant::now() + command.timeout,
+            window: command.timeout,
             bytes,
         },
     );
@@ -438,6 +441,34 @@ fn route(client: &mut MtProtoClient, state: &mut InFlight, incoming: Incoming) {
     }
 }
 
+fn resend_one(client: &mut MtProtoClient, state: &mut InFlight, message_id: i64) {
+    let Some(body) = client.body_of(message_id) else {
+        finish(
+            client,
+            state,
+            message_id,
+            Outcome::Failed(ClientError::Unconfirmed { message_id }),
+        );
+        return;
+    };
+    let at = client.now();
+    let encoded = client.encode(&body, true, at);
+    let (payload, new_id) = match encoded {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            finish(client, state, message_id, Outcome::Failed(error));
+            return;
+        }
+    };
+    if let Err(error) = client.send_payload(&payload) {
+        finish(client, state, message_id, Outcome::Failed(error));
+        return;
+    }
+    if let Some(entry) = state.waiting.remove(&message_id) {
+        state.waiting.insert(new_id, entry);
+    }
+}
+
 fn recover(client: &mut MtProtoClient, state: &mut InFlight) {
     if client.reconnect().is_err() {
         fail_all(
@@ -452,33 +483,7 @@ fn recover(client: &mut MtProtoClient, state: &mut InFlight) {
     for message_id in pending {
         match client.confirm(message_id) {
             Ok(crate::client::Recovery::Wait) => {}
-            Ok(crate::client::Recovery::Resend) => {
-                let Some(body) = client.body_of(message_id) else {
-                    finish(
-                        client,
-                        state,
-                        message_id,
-                        Outcome::Failed(ClientError::Unconfirmed { message_id }),
-                    );
-                    continue;
-                };
-                let at = client.now();
-                let encoded = client.encode(&body, true, at);
-                let (payload, new_id) = match encoded {
-                    Ok(encoded) => encoded,
-                    Err(error) => {
-                        finish(client, state, message_id, Outcome::Failed(error));
-                        continue;
-                    }
-                };
-                if let Err(error) = client.send_payload(&payload) {
-                    finish(client, state, message_id, Outcome::Failed(error));
-                    continue;
-                }
-                if let Some(entry) = state.waiting.remove(&message_id) {
-                    state.waiting.insert(new_id, entry);
-                }
-            }
+            Ok(crate::client::Recovery::Resend) => resend_one(client, state, message_id),
             Err(error) => finish(client, state, message_id, Outcome::Failed(error)),
         }
     }
@@ -511,10 +516,14 @@ fn expire(client: &mut MtProtoClient, state: &mut InFlight) {
         .map(|(id, _)| *id)
         .collect();
     for id in expired {
-        if let Some(entry) = state.waiting.remove(&id) {
-            state.release(entry.bytes);
-            client.expire(id);
-            let _ = entry.reply.send(Outcome::Failed(ClientError::Timeout));
+        match client.confirm(id) {
+            Ok(crate::client::Recovery::Wait) => {
+                if let Some(entry) = state.waiting.get_mut(&id) {
+                    entry.deadline = Instant::now() + entry.window;
+                }
+            }
+            Ok(crate::client::Recovery::Resend) => resend_one(client, state, id),
+            Err(error) => finish(client, state, id, Outcome::Failed(error)),
         }
     }
 }

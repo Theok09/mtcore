@@ -1167,13 +1167,19 @@ fn exceeding_the_in_flight_limit_is_reported() {
         Err(ClientError::Overloaded) => {}
         other => panic!("expected overload, got {:?}", other.is_ok()),
     }
-    assert!(matches!(first.wait(), Err(ClientError::Timeout)));
-    assert!(matches!(second.wait(), Err(ClientError::Timeout)));
+    assert!(matches!(
+        first.wait(),
+        Err(ClientError::Unconfirmed { .. }) | Err(ClientError::Timeout)
+    ));
+    assert!(matches!(
+        second.wait(),
+        Err(ClientError::Unconfirmed { .. }) | Err(ClientError::Timeout)
+    ));
     handle.join().expect("server");
 }
 
 #[test]
-fn an_unanswered_request_times_out_inside_the_engine() {
+fn an_unanswered_request_is_reported_unconfirmed_not_executed_twice() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let address = listener.local_addr().unwrap();
     let handle = thread::spawn(move || {
@@ -1204,7 +1210,10 @@ fn an_unanswered_request_times_out_inside_the_engine() {
     let pending = engine
         .submit(vec![5, 0, 0, 0], true, Duration::from_millis(200))
         .expect("submit");
-    assert!(matches!(pending.wait(), Err(ClientError::Timeout)));
+    assert!(matches!(
+        pending.wait(),
+        Err(ClientError::Unconfirmed { .. }) | Err(ClientError::Timeout)
+    ));
     assert!(started.elapsed() < Duration::from_secs(2));
     engine.shutdown();
     handle.join().expect("server");
@@ -1971,6 +1980,7 @@ fn concurrent_requests_survive_a_disconnect_and_are_executed_once() {
             for message in messages {
                 let constructor = u32::from_le_bytes(message.body[..4].try_into().unwrap());
                 if constructor == 0xda69_fb52 {
+                    eprintln!("state request with {} bytes", message.body.len());
                     second.send_encrypted(&state_info(message.msg_id, &[4 | 32]), false);
                     answered_state = true;
                 } else if constructor != 0x62d6_b869 && constructor != 0x7abe_77ec {

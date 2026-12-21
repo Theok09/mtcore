@@ -218,7 +218,16 @@ pub fn load_not_older(path: &Path, current: &ResumeState) -> Result<ResumeState,
     Ok(stored)
 }
 
+pub const STUB_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub fn clear_stubs(path: &Path) -> Result<usize, PersistError> {
+    clear_stubs_older_than(path, STUB_GRACE)
+}
+
+pub fn clear_stubs_older_than(
+    path: &Path,
+    grace: std::time::Duration,
+) -> Result<usize, PersistError> {
     let directory = path.parent().unwrap_or(Path::new("."));
     let base = path
         .file_name()
@@ -229,10 +238,18 @@ pub fn clear_stubs(path: &Path) -> Result<usize, PersistError> {
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(&base) && name.ends_with(".new") {
-            std::fs::remove_file(entry.path())?;
-            removed += 1;
+        if !name.starts_with(&base) || !name.ends_with(".new") {
+            continue;
         }
+        let stale = match entry.metadata().and_then(|meta| meta.modified()) {
+            Ok(modified) => modified.elapsed().map(|age| age >= grace).unwrap_or(false),
+            Err(_) => false,
+        };
+        if !stale {
+            continue;
+        }
+        std::fs::remove_file(entry.path())?;
+        removed += 1;
     }
     Ok(removed)
 }
@@ -414,6 +431,34 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_stub_is_never_swept_away() {
+        let path = temporary_path("sweep");
+        let stub = unique_stub_path(&path);
+        std::fs::write(&stub, b"in flight").expect("stub");
+        assert_eq!(clear_stubs(&path).expect("sweep"), 0);
+        assert!(stub.exists(), "an active temporary file was removed");
+        assert_eq!(
+            clear_stubs_older_than(&path, std::time::Duration::ZERO).expect("sweep"),
+            1
+        );
+        assert!(!stub.exists());
+    }
+
+    #[test]
+    fn sealed_nonces_do_not_repeat() {
+        let key = [3u8; 32];
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..256 {
+            let sealed = encode_sealed(&state(), &key);
+            let nonce: [u8; SEAL_NONCE_BYTES] = sealed
+                [SEAL_MAGIC.len()..SEAL_MAGIC.len() + SEAL_NONCE_BYTES]
+                .try_into()
+                .expect("nonce");
+            assert!(seen.insert(nonce), "a nonce repeated");
+        }
+    }
+
+    #[test]
     fn a_crash_before_the_rename_leaves_the_previous_session_intact() {
         let path = temporary_path("crash");
         save(&path, &state()).expect("first save");
@@ -422,7 +467,10 @@ mod tests {
         assert!(stub.exists());
         let loaded = load(&path).expect("the destination is untouched");
         assert_eq!(loaded.session.session_id, 42);
-        assert_eq!(clear_stubs(&path).expect("clear"), 1);
+        assert_eq!(
+            clear_stubs_older_than(&path, std::time::Duration::ZERO).expect("clear"),
+            1
+        );
         assert!(!stub.exists());
         std::fs::remove_file(&path).expect("cleanup");
         stub.set_extension("gone");
