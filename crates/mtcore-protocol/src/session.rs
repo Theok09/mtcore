@@ -40,6 +40,7 @@ pub enum SessionError {
     InvalidLength,
     InvalidContainer,
     TooManyMessages,
+    MemoryExhausted,
     Crypto(CryptoError),
     Decoding(DecodeError),
     Encoding(EncodeError),
@@ -50,6 +51,9 @@ impl std::fmt::Display for SessionError {
         match self {
             Self::InvalidConfiguration => formatter.write_str("invalid session configuration"),
             Self::Truncated => formatter.write_str("truncated encrypted message"),
+            Self::MemoryExhausted => {
+                formatter.write_str("the memory budget cannot hold another frame")
+            }
             Self::WrongKey => {
                 formatter.write_str("message belongs to a different authorization key")
             }
@@ -724,18 +728,9 @@ impl Session {
                 for frame in &chunk {
                     match pool_ref.as_ref() {
                         Some(buffer_pool) => {
-                            let mut buffer = match buffer_pool.try_take() {
-                                Some(buffer) => buffer,
-                                None => {
-                                    let mut plaintext = Vec::new();
-                                    if let Err(error) = open_frame(&auth_key, frame, &mut plaintext)
-                                    {
-                                        failure = Some(error);
-                                        break;
-                                    }
-                                    plaintexts.push(Planned::Owned(plaintext));
-                                    continue;
-                                }
+                            let Some(mut buffer) = buffer_pool.try_take() else {
+                                failure = Some(SessionError::MemoryExhausted);
+                                break;
                             };
                             let plaintext = buffer.ensure_capacity(frame.len());
                             if let Err(error) = open_frame(&auth_key, frame, plaintext) {

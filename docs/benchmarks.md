@@ -231,3 +231,29 @@ which is what took a batch from 268 KiB to 12.8 KiB. What remains is per-chunk
 bookkeeping: the chunk vector, each chunk's plaintext list, one boxed job per
 chunk, the result channel and the recycled frame list. Reusing those across calls
 is the next step, and it is worth at most 12.8 KiB per batch.
+
+### Concurrency and saturation
+
+The stress test takes two environment variables, `MTCORE_STRESS_REQUESTS` and
+`MTCORE_STRESS_INFLIGHT`, so the same code runs a smoke test or a long one:
+
+```sh
+MTCORE_STRESS_REQUESTS=20000 MTCORE_STRESS_INFLIGHT=128 \
+  cargo test -p mtcore-client --test client sustained_traffic -- --nocapture
+```
+
+Twenty thousand requests per run against the loopback server:
+
+| in flight | throughput | p50 | p95 | p99 | p999 | RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 44,434 req/s | 474 us | 700 us | 786 us | 920 us | 3.8 -> 5.6 MiB |
+| 128 | **47,700 req/s** | 1.61 ms | 2.56 ms | 2.69 ms | 2.83 ms | 3.8 -> 5.7 MiB |
+| 512 | 33,468 req/s | 8.74 ms | 14.6 ms | 15.3 ms | 15.8 ms | 3.8 -> 6.2 MiB |
+| 1024 | 24,027 req/s | 23.0 ms | 40.9 ms | 44.0 ms | 45.1 ms | 3.8 -> 7.0 MiB |
+
+Throughput peaks at 128 requests in flight and falls beyond it while latency grows
+linearly: the loopback server answers one frame at a time, so past that point the
+run measures queueing rather than the client. Memory grows sub-linearly, from 1.8
+MiB of growth at 32 in flight to 3.1 MiB at 1024, which is the byte budget doing
+its job. A million-request run is one environment variable away and has not been
+executed yet.

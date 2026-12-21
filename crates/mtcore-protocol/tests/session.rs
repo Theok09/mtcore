@@ -691,3 +691,29 @@ fn a_rejected_frame_never_reaches_the_dispatcher() {
         assert!(items.is_empty());
     }
 }
+
+#[test]
+fn a_frame_that_does_not_fit_the_budget_is_refused_not_allocated() {
+    let auth_key = auth_key();
+    let mut encoder = ServerEncoder::new(0);
+    let frames: Vec<Vec<u8>> = (0..16)
+        .map(|index| encoder.seal(0, &[index as u8; 2048]))
+        .collect();
+    let budget = mtcore_types::MemoryBudget::new(1);
+    let buffers = std::sync::Arc::new(mtcore_protocol::BufferPool::with_budget(
+        4096,
+        16,
+        Some(budget),
+    ));
+    let mut pool = WorkerPool::new(4);
+    let mut session = Session::new(auth_key, SESSION_ID, SALT).expect("session");
+    session.set_buffer_pool(buffers.clone());
+    let mut items = Vec::new();
+    let outcome = session.decode_frames_pooled(&mut pool, frames, &mut items);
+    assert!(
+        matches!(outcome, Err(mtcore_protocol::SessionError::MemoryExhausted)),
+        "{outcome:?}"
+    );
+    assert!(items.is_empty());
+    assert!(buffers.exhausted() > 0);
+}

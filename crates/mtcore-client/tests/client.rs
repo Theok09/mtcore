@@ -1336,7 +1336,10 @@ fn resident_kib() -> u64 {
 
 #[test]
 fn sustained_traffic_reports_latency_and_memory() {
-    let total = 240usize;
+    let total: usize = std::env::var("MTCORE_STRESS_REQUESTS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(240);
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let address = listener.local_addr().unwrap();
     let handle = thread::spawn(move || {
@@ -1359,7 +1362,11 @@ fn sustained_traffic_reports_latency_and_memory() {
     });
     let client =
         MtProtoClient::connect(relay_config(address, Duration::from_secs(5), 3)).expect("connect");
-    let engine = ConcurrentClient::start(client, 32).expect("engine");
+    let window: usize = std::env::var("MTCORE_STRESS_INFLIGHT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(32);
+    let engine = ConcurrentClient::start(client, window).expect("engine");
     let rss_before = resident_kib();
     let started = std::time::Instant::now();
     let mut latencies = Vec::with_capacity(total);
@@ -1376,7 +1383,7 @@ fn sustained_traffic_reports_latency_and_memory() {
                 )
                 .expect("submit"),
         ));
-        if pending.len() == 32 {
+        if pending.len() == window {
             for (at, entry) in pending.drain(..) {
                 assert_eq!(entry.wait().expect("body"), vec![8, 1, 2, 3]);
                 latencies.push(at.elapsed());

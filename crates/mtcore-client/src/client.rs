@@ -48,6 +48,7 @@ pub enum ClientError {
     Unconfirmed { message_id: i64 },
     DeadlineExceeded,
     Cancelled,
+    OutOfMemory,
     Overloaded,
     Aborted { reason: String },
     Closed,
@@ -79,6 +80,9 @@ impl std::fmt::Display for ClientError {
                 formatter.write_str("the request did not finish within its deadline")
             }
             Self::Cancelled => formatter.write_str("the request was cancelled"),
+            Self::OutOfMemory => formatter.write_str(
+                "the memory budget cannot hold the frame, the caller must free capacity",
+            ),
             Self::Unconfirmed { message_id } => write!(
                 formatter,
                 "the server never confirmed whether it received message {message_id}"
@@ -906,7 +910,14 @@ impl MtProtoClient {
                     if !decoded && failure.is_none() {
                         match self.engine.decode_into(data, out, at) {
                             Ok(()) => decoded = !out.is_empty(),
-                            Err(error) => failure = Some(ClientError::Engine(error)),
+                            Err(error) => {
+                                failure = Some(match error {
+                                    mtcore_protocol::EngineError::Session(
+                                        mtcore_protocol::SessionError::MemoryExhausted,
+                                    ) => ClientError::OutOfMemory,
+                                    other => ClientError::Engine(other),
+                                })
+                            }
                         }
                     }
                 }

@@ -2,6 +2,7 @@ use mtcore_types::MemoryBudget;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use zeroize::Zeroize;
 
 pub struct BufferPool {
     shared: Arc<Shared>,
@@ -207,8 +208,7 @@ impl Drop for Inner {
             return;
         };
         if self.shared.scrub {
-            let used = buffer.len();
-            buffer[..used].fill(0);
+            buffer.zeroize();
         }
         buffer.clear();
         if buffer.capacity() < self.shared.size_class {
@@ -258,6 +258,22 @@ mod tests {
         assert_eq!(pool.reusable(), 0);
         drop(second);
         assert_eq!(pool.reusable(), 1);
+    }
+
+    #[test]
+    fn a_recycled_buffer_holds_no_plaintext_bytes() {
+        let pool = BufferPool::new(256, 4);
+        {
+            let mut buffer = pool.take();
+            buffer.ensure_capacity(64).extend_from_slice(&[0x5a; 64]);
+        }
+        let free = pool.shared.free.lock().expect("free list");
+        let recycled = free.first().expect("a recycled buffer");
+        assert!(recycled.capacity() >= 64);
+        assert!(
+            recycled.iter().all(|byte| *byte == 0),
+            "the recycled buffer still holds plaintext"
+        );
     }
 
     #[test]

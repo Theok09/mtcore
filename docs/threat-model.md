@@ -83,3 +83,23 @@ gives its pool a quarter of the configured memory budget.
 What this does not cover: the caller's own copy of a response body, the pages the
 allocator keeps after a buffer is dropped, and any core dump or swap file. None
 of those are reachable from this crate without operating-system support.
+
+## Memory exhaustion behaviour
+
+A frame is decrypted into a buffer taken from the pool, and taking a buffer
+reserves its size class from the pool's budget. When the reservation fails the
+frame is refused with `MemoryExhausted` rather than decrypted into an
+unaccounted allocation, and the client reports it as `OutOfMemory` so a caller can
+free capacity and retry. There is no allocation path that bypasses the budget:
+the earlier fallback that allocated a plaintext buffer outside the pool is gone,
+which is what makes the bound real rather than advisory.
+
+Two budgets exist and they are separate. The pool's free list is a soft retention
+budget: it decides how many buffers stay around for reuse, and a buffer beyond it
+is dropped. The byte budget passed to the pool is hard: it bounds how many buffers
+can be checked out at once, and with them the plaintext in flight. The engine's
+own budget bounds frames, decompression and the outbox.
+
+Not covered: the allocator's overhead, the caller's copy of a response, and the
+process's resident set as a whole. A caller that ignores `Overloaded` and
+`OutOfMemory` can still drive its own memory.
