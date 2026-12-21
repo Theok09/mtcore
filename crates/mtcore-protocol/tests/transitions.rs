@@ -1,4 +1,4 @@
-use mtcore_sim::lifecycle::{Action, Actions, Engine, EngineError, Event, State};
+use mtcore_protocol::lifecycle::{Action, Actions, Engine, EngineError, Event, State};
 use mtcore_types::ResourceLimits;
 
 fn engine_in(state: State) -> (Engine, Actions) {

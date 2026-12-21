@@ -1,20 +1,22 @@
+use crate::config::{ClientConfig, ResumeState};
 use crate::dc::{Config, ConfigError, parse_config};
+use crate::login::{check_password_request, send_code_request, sign_in_request};
 use crate::rpc::{InitConnection, migration_target, wrap_query};
 use crate::scheduler::{FloodWait, RetryScheduler};
-use crate::updates::UpdateQueue;
-use mtcore_crypto::{CryptoError, RandomSource, RsaPublicKey, SeededRandom, SystemRandom};
-use mtcore_framing::{Item, Transport};
+use crate::updates::{
+    DifferenceSummary, UpdateError, UpdateQueue, UpdateState, get_difference_request,
+    get_state_request, parse_state, summarize_difference,
+};
+use mtcore_crypto::{CryptoError, RandomSource, SeededRandom, SystemRandom};
+use mtcore_framing::Item;
 use mtcore_network::{NetworkError, TcpTransport};
 use mtcore_protocol::{
-    AuthKey, DifferenceSummary, Handshake, HandshakeError, HandshakeMode, Incoming, Outcome,
-    Session, SessionError, SessionState, UnencryptedError, UnencryptedMessage, UpdateError,
-    UpdateState, check_password_request, flood_wait_seconds, get_difference_request,
-    get_state_request, parse_state, send_code_request, sign_in_request, summarize_difference,
+    AuthKey, HandshakeError, HandshakeMode, Incoming, SessionError, UnencryptedError,
+    flood_wait_seconds,
 };
+use mtcore_protocol::{Engine as ProtocolEngine, EngineError};
 use mtcore_schema::Schema;
 use mtcore_storage::{StoredSession, seal};
-use mtcore_types::{MemoryBudget, ResourceLimits};
-use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PING: u32 = 0x7abe_77ec;
@@ -28,6 +30,7 @@ pub enum ClientError {
     Session(SessionError),
     Crypto(CryptoError),
     Unencrypted(UnencryptedError),
+    Engine(EngineError),
     Update(UpdateError),
     Config(ConfigError),
     Rpc { code: i32, message: String },
@@ -48,6 +51,7 @@ impl std::fmt::Display for ClientError {
             Self::Session(error) => write!(formatter, "session failure: {error}"),
             Self::Crypto(error) => write!(formatter, "cryptographic failure: {error}"),
             Self::Unencrypted(error) => write!(formatter, "unencrypted message failure: {error}"),
+            Self::Engine(error) => write!(formatter, "protocol engine failure: {error}"),
             Self::Update(error) => write!(formatter, "update handling failure: {error}"),
             Self::Config(error) => write!(formatter, "config parsing failure: {error}"),
             Self::Rpc { code, message } => write!(formatter, "RPC error {code}: {message}"),
@@ -103,37 +107,16 @@ impl From<UnencryptedError> for ClientError {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ResumeState {
-    pub auth_key: AuthKey,
-    pub session: SessionState,
-    pub dc: i32,
-    pub server_time: i32,
-}
-
-#[derive(Debug, Clone)]
-pub struct ClientConfig {
-    pub address: SocketAddr,
-    pub dc: i32,
-    pub test: bool,
-    pub transport: Transport,
-    pub limits: ResourceLimits,
-    pub budget: MemoryBudget,
-    pub timeout: Duration,
-    pub server_keys: Vec<RsaPublicKey>,
-    pub session_id: Option<i64>,
-    pub obfuscate: bool,
-    pub temporary_key_expiry: Option<i32>,
-    pub max_attempts: u32,
-    pub max_flood_wait: Duration,
-    pub resume: Option<ResumeState>,
+impl From<EngineError> for ClientError {
+    fn from(error: EngineError) -> Self {
+        Self::Engine(error)
+    }
 }
 
 #[derive(Debug)]
 pub struct MtProtoClient {
     transport: TcpTransport,
-    session: Session,
-    auth_key: AuthKey,
+    engine: ProtocolEngine,
     server_time: i32,
     clock_offset: i64,
     updates: UpdateQueue,
@@ -141,7 +124,6 @@ pub struct MtProtoClient {
     max_attempts: u32,
     max_flood_wait: Duration,
     dc: i32,
-    mode: HandshakeMode,
     closed: bool,
 }
 
@@ -174,12 +156,18 @@ impl MtProtoClient {
             )?
         };
         let max_attempts = config.max_attempts.max(1);
+        let mut engine = ProtocolEngine::new(
+            config.limits,
+            &config.budget,
+            config.server_keys.clone(),
+            config.dc,
+            config.test,
+        );
         if let Some(resume) = &config.resume {
-            let session = Session::with_state(resume.auth_key.clone(), resume.session)?;
+            engine.resume(resume.auth_key.clone(), resume.session)?;
             return Ok(Self {
                 transport,
-                session,
-                auth_key: resume.auth_key.clone(),
+                engine,
                 server_time: resume.server_time,
                 clock_offset: 0,
                 updates: UpdateQueue::default(),
@@ -188,50 +176,23 @@ impl MtProtoClient {
                 max_attempts,
                 max_flood_wait: config.max_flood_wait,
                 dc: resume.dc,
-                mode: HandshakeMode::Permanent,
                 closed: false,
             });
         }
         let clock = unix_time();
-        let (mut handshake, body) = match config.temporary_key_expiry {
-            Some(expires_in) => Handshake::start_temporary(
-                config.server_keys.clone(),
-                config.dc,
-                config.test,
-                expires_in,
-                &mut random,
-            )?,
-            None => Handshake::start(
-                config.server_keys.clone(),
-                config.dc,
-                config.test,
-                &mut random,
-            )?,
+        let mode = match config.temporary_key_expiry {
+            Some(expires_in) => HandshakeMode::Temporary { expires_in },
+            None => HandshakeMode::Permanent,
         };
-        let request = UnencryptedMessage {
-            msg_id: handshake.next_message_id(clock),
-            body,
-        };
-        transport.send(&request.encode(), &[], false)?;
-        let (auth_key, server_time) = loop {
+        let first = engine.begin_handshake(mode, clock, &mut random)?;
+        transport.send(&first, &[], false)?;
+        loop {
             let frame = next_frame(&mut transport)?;
-            let message = UnencryptedMessage::decode(&frame)?;
-            match handshake.accept(&message.body, &mut random)? {
-                Outcome::Reply(body) => {
-                    let reply = UnencryptedMessage {
-                        msg_id: handshake.next_message_id(clock),
-                        body,
-                    };
-                    transport.send(&reply.encode(), &[], false)?;
-                }
-                Outcome::Complete => {
-                    let auth_key = handshake.auth_key().ok_or(ClientError::Closed)?.clone();
-                    let server_time = handshake.server_time().unwrap_or(0);
-                    break (auth_key, server_time);
-                }
+            match engine.accept_unencrypted(&frame, clock, &mut random)? {
+                Some(reply) => transport.send(&reply, &[], false)?,
+                None => break,
             }
-        };
-        let salt = handshake.server_salt().ok_or(ClientError::Closed)?;
+        }
         let session_id = match config.session_id {
             Some(value) if value != 0 => value,
             _ => {
@@ -241,12 +202,12 @@ impl MtProtoClient {
                 if value == 0 { 1 } else { value }
             }
         };
-        let session = Session::new(auth_key.clone(), session_id, salt)?;
+        engine.establish(session_id, &mut random)?;
+        let server_time = engine.server_time().unwrap_or(0);
         let clock_offset = i64::from(server_time) - clock;
         Ok(Self {
             transport,
-            session,
-            auth_key,
+            engine,
             server_time,
             clock_offset,
             updates: UpdateQueue::default(),
@@ -255,13 +216,16 @@ impl MtProtoClient {
             max_attempts,
             max_flood_wait: config.max_flood_wait,
             dc: config.dc,
-            mode: handshake.mode(),
             closed: false,
         })
     }
 
     pub fn mode(&self) -> HandshakeMode {
-        self.mode
+        self.engine.mode()
+    }
+
+    pub fn connection_state(&self) -> mtcore_protocol::lifecycle::State {
+        self.engine.connection_state()
     }
 
     pub fn dc(&self) -> i32 {
@@ -270,8 +234,16 @@ impl MtProtoClient {
 
     pub fn resume_state(&self) -> ResumeState {
         ResumeState {
-            auth_key: self.auth_key.clone(),
-            session: self.session.state(),
+            auth_key: self
+                .engine
+                .auth_key()
+                .cloned()
+                .unwrap_or(AuthKey::new([0; 256])),
+            session: self
+                .engine
+                .session()
+                .map(|session| session.state())
+                .unwrap_or_default(),
             dc: self.dc,
             server_time: self.server_time,
         }
@@ -279,8 +251,12 @@ impl MtProtoClient {
 
     pub fn save(&self, secret: &[u8]) -> Result<Vec<u8>, ClientError> {
         let stored = StoredSession {
-            auth_key: self.auth_key.clone(),
-            session: self.session.state(),
+            auth_key: self.engine.auth_key().cloned().ok_or(ClientError::Closed)?,
+            session: self
+                .engine
+                .session()
+                .map(|session| session.state())
+                .unwrap_or_default(),
             dc: self.dc,
             server_time: self.server_time,
         };
@@ -288,12 +264,12 @@ impl MtProtoClient {
         seal(secret, &stored, &mut random).map_err(|_| ClientError::Crypto(CryptoError::Entropy))
     }
 
-    pub fn auth_key(&self) -> &AuthKey {
-        &self.auth_key
+    pub fn auth_key(&self) -> Result<&AuthKey, ClientError> {
+        self.engine.auth_key().ok_or(ClientError::Closed)
     }
 
-    pub fn session(&self) -> &Session {
-        &self.session
+    pub fn session(&self) -> Result<&mtcore_protocol::Session, ClientError> {
+        self.engine.session().ok_or(ClientError::Closed)
     }
 
     pub fn server_time(&self) -> i32 {
@@ -305,7 +281,10 @@ impl MtProtoClient {
     }
 
     pub fn session_salt(&self) -> i64 {
-        self.session.salt()
+        self.engine
+            .session()
+            .map(|session| session.salt())
+            .unwrap_or_default()
     }
 
     pub fn next_update(&mut self) -> Option<Vec<u8>> {
@@ -411,8 +390,8 @@ impl MtProtoClient {
         request.extend_from_slice(&0xb921_bd04u32.to_le_bytes());
         request.extend_from_slice(&count.to_le_bytes());
         let (payload, request_id) =
-            self.session
-                .encode_single(&request, true, self.now(), &mut self.random)?;
+            self.engine
+                .encode(&request, true, self.now(), &mut self.random)?;
         self.transport.send(&payload, &[], false)?;
         loop {
             for incoming in self.read_incoming()? {
@@ -442,8 +421,8 @@ impl MtProtoClient {
             }
             let shifted = self.now_with_shift(scheduler.clock_shift());
             let (payload, request_id) =
-                self.session
-                    .encode_single(body, content_related, shifted, &mut self.random)?;
+                self.engine
+                    .encode(body, content_related, shifted, &mut self.random)?;
             self.transport.send(&payload, &[], false)?;
             let mut resend = false;
             loop {
@@ -494,7 +473,7 @@ impl MtProtoClient {
                             new_salt,
                             ..
                         } if bad_message_id == request_id => {
-                            self.session.set_salt(new_salt);
+                            self.engine.set_salt(new_salt)?;
                             resend = true;
                         }
                         Incoming::Pong { ping_id, .. } => {
@@ -552,7 +531,7 @@ impl MtProtoClient {
         body.extend_from_slice(&message_id.to_le_bytes());
         body.extend_from_slice(&ping_id.to_le_bytes());
         let mut random = SystemRandom::new();
-        let payload = self.session.encode(
+        let payload = self.engine.encode_many(
             &[mtcore_protocol::Message::new(&body, false)],
             self.now(),
             &mut random,
@@ -564,7 +543,7 @@ impl MtProtoClient {
     fn read_incoming(&mut self) -> Result<Vec<Incoming>, ClientError> {
         loop {
             let frame = next_frame(&mut self.transport)?;
-            let incoming = self.session.decode(&frame)?;
+            let incoming = self.engine.decode(&frame)?;
             if !incoming.is_empty() {
                 return Ok(incoming);
             }
@@ -573,6 +552,7 @@ impl MtProtoClient {
 
     pub fn close(&mut self) -> Result<(), ClientError> {
         self.closed = true;
+        let _ = self.engine.close();
         self.transport.close().map_err(NetworkError::Io)?;
         Ok(())
     }

@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[dependencies]
+[dev-dependencies]
 mtcore-client = { version = "0.1.0", path = "../crates/mtcore-client" }
 mtcore-crypto = { version = "0.1.0", path = "../crates/mtcore-crypto" }
 mtcore-protocol = { version = "0.1.0", path = "../crates/mtcore-protocol" }

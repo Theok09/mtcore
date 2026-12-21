@@ -8,5 +8,7 @@ publish = false
 
 [dependencies]
 mtcore-crypto = { version = "0.1.0", path = "../crates/mtcore-crypto" }
+mtcore-framing = { version = "0.1.0", path = "../crates/mtcore-framing" }
+mtcore-tl = { version = "0.1.0", path = "../crates/mtcore-tl" }
 mtcore-protocol = { version = "0.1.0", path = "../crates/mtcore-protocol" }
 mtcore-schema = { version = "0.1.0", path = "../crates/mtcore-schema" }

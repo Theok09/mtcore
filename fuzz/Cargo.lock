@@ -271,7 +271,6 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "mtcore-crypto",
- "mtcore-schema",
  "mtcore-tl",
  "mtcore-types",
 ]
@@ -289,6 +288,7 @@ version = "0.1.0"
 dependencies = [
  "mtcore-buffer",
  "mtcore-framing",
+ "mtcore-protocol",
  "mtcore-types",
 ]
 

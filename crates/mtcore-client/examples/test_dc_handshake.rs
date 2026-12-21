@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("mode {:?} dc {}", client.mode(), client.dc());
     println!(
         "auth key id {} server time {} clock offset {}s salt {}",
-        client.auth_key().id(),
+        client.auth_key().expect("auth key").id(),
         client.server_time(),
         client.clock_offset(),
         client.session_salt()

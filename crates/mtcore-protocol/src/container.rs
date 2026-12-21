@@ -1,5 +1,5 @@
+use crate::service_messages::{MSG_CONTAINER, VECTOR};
 use crate::session::SessionError;
-use crate::tl::{MSG_CONTAINER, VECTOR};
 use mtcore_tl::TlWriter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

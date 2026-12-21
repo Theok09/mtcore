@@ -1,4 +1,4 @@
-use mtcore_protocol::summarize_difference;
+use mtcore_client::summarize_difference;
 use mtcore_schema::{Schema, Value};
 use std::process::ExitCode;
 

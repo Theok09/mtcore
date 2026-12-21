@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use mtcore_sim::lifecycle::{Actions, Engine, Event, State};
+use mtcore_protocol::lifecycle::{Actions, Engine, Event, State};
 use mtcore_types::ResourceLimits;
 
 fuzz_target!(|data: &[u8]| {

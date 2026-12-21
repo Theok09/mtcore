@@ -1,9 +1,8 @@
 use mtcore_client::media::{MediaScheduler, UploadPlan};
 use mtcore_client::{Config, parse_config};
+use mtcore_client::{UpdateState, summarize_difference};
 use mtcore_crypto::{SeededRandom, SystemRandom};
-use mtcore_protocol::{
-    AuthKey, Session, SessionState, UpdateState, flood_wait_seconds, summarize_difference,
-};
+use mtcore_protocol::{AuthKey, Session, SessionState, flood_wait_seconds};
 use mtcore_schema::fixture::encode_fixture_with;
 use mtcore_schema::{Schema, Value};
 use mtcore_storage::{StoredSession, open, seal};

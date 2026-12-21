@@ -150,8 +150,10 @@ name = "mtcore-benchmarks"
 version = "0.1.0"
 dependencies = [
  "mtcore-crypto",
+ "mtcore-framing",
  "mtcore-protocol",
  "mtcore-schema",
+ "mtcore-tl",
 ]
 
 [[package]]
@@ -200,6 +202,7 @@ dependencies = [
 name = "mtcore-inspector"
 version = "0.1.0"
 dependencies = [
+ "mtcore-client",
  "mtcore-protocol",
  "mtcore-schema",
 ]
@@ -258,6 +261,7 @@ version = "0.1.0"
 dependencies = [
  "mtcore-buffer",
  "mtcore-framing",
+ "mtcore-protocol",
  "mtcore-tl",
  "mtcore-types",
 ]

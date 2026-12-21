@@ -5,16 +5,16 @@ pub mod generated;
 mod ack;
 mod auth;
 mod container;
+mod engine;
 mod gzip;
-mod login;
+pub mod lifecycle;
 mod message;
 mod recovery;
 mod salt;
 mod sequence;
+mod service_messages;
 mod session;
-mod tl;
 mod unencrypted;
-mod updates;
 
 pub use ack::AckQueue;
 pub use auth::{
@@ -22,28 +22,19 @@ pub use auth::{
     bind_auth_key_inner, decrypt_bind_message, encrypt_bind_message,
 };
 pub use container::{ContainerEntry, container_message_id, read_container, write_container};
+pub use engine::{Engine, EngineError, EngineState};
 pub use gzip::{DEFAULT_DECOMPRESSED_LIMIT, GzipError, decompress};
-pub use login::{
-    CodeDelivery, LoginError, PasswordParameters, SentCode, check_password_request,
-    get_password_request, parse_authorization, parse_password, parse_sent_code, send_code_request,
-    sign_in_request,
-};
 pub use message::{Incoming, Message};
 pub use recovery::{BadMessageAction, action_for, flood_wait_seconds, is_recoverable};
 pub use salt::{FutureSalt, SaltBook};
 pub use sequence::MessageSequence;
-pub use session::{Session, SessionError, SessionState};
-pub use tl::{
+pub use service_messages::{
     BAD_MSG_NOTIFICATION, BAD_SERVER_SALT, FUTURE_SALTS, GZIP_PACKED, MSG_CONTAINER, MSGS_ACK,
-    NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, UPDATE_SHORT,
-    UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG, VECTOR,
+    NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, ServiceKind,
+    UPDATE_SHORT, UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG, VECTOR, classify,
 };
+pub use session::{Session, SessionError, SessionState};
 pub use unencrypted::{UnencryptedError, UnencryptedMessage};
-pub use updates::{
-    DifferenceSummary, UpdateError, UpdateState, difference_constructor, difference_is_empty,
-    difference_is_slice, difference_is_too_long, get_difference_request, get_state_request,
-    is_updates_too_long, parse_state, state_from_value, summarize_difference,
-};
 
 pub const AUTH_KEY_BYTES: usize = 256;
 pub const AUTH_KEY_ID_BYTES: usize = 8;

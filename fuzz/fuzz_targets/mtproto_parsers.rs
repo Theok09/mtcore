@@ -1,8 +1,9 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use mtcore_protocol::{
-    decompress, parse_password, parse_sent_code, parse_state, summarize_difference,
+use mtcore_client::{
+    parse_password, parse_sent_code, parse_state, summarize_difference,
 };
+use mtcore_protocol::decompress;
 use mtcore_schema::Schema;
 
 fuzz_target!(|data: &[u8]| {

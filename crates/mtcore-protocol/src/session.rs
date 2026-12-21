@@ -5,7 +5,7 @@ use crate::gzip::{self, DEFAULT_DECOMPRESSED_LIMIT};
 use crate::message::{Entry, Incoming, Message};
 use crate::salt::{FutureSalt, SaltBook};
 use crate::sequence::MessageSequence;
-use crate::tl::{
+use crate::service_messages::{
     BAD_MSG_NOTIFICATION, BAD_SERVER_SALT, FUTURE_SALTS, GZIP_PACKED, MSG_CONTAINER, MSGS_ACK,
     NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, UPDATE_SHORT,
     UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG,
@@ -83,7 +83,7 @@ impl From<EncodeError> for SessionError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SessionState {
     pub session_id: i64,
     pub salt: i64,

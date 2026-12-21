@@ -290,8 +290,8 @@ fn handshake_session_and_rpc_over_tcp() {
     })
     .expect("connect");
     let server_key_id = done_receiver.recv().expect("server key");
-    assert_eq!(client.auth_key().id(), server_key_id);
-    assert_eq!(client.session().session_id(), 42);
+    assert_eq!(client.auth_key().expect("auth key").id(), server_key_id);
+    assert_eq!(client.session().expect("session").session_id(), 42);
     assert_eq!(client.server_time(), 1_783_001_185);
     let response = client.invoke(&[0x78, 0x56, 0x34, 0x12]).expect("invoke");
     assert_eq!(response, vec![9, 9, 9, 4]);
@@ -307,7 +307,7 @@ fn handshake_session_and_rpc_over_tcp() {
     );
     let server_key = handle.join().expect("server task");
     assert_eq!(
-        client.auth_key().as_bytes().as_slice(),
+        client.auth_key().expect("auth key").as_bytes().as_slice(),
         server_key.as_bytes().as_slice()
     );
 }
@@ -661,7 +661,7 @@ fn resumes_a_saved_session_without_a_handshake() {
     assert_eq!(client.invoke(&[1, 2, 3, 4]).unwrap(), vec![1, 1, 1, 4]);
     let saved = client.save(b"session secret").expect("save");
     let stored = mtcore_storage::open(b"session secret", &saved).expect("open");
-    assert_eq!(stored.session, client.session().state());
+    assert_eq!(stored.session, client.session().expect("session").state());
     assert_eq!(stored.dc, 2);
     let (auth_key, salt, session_id) = first.join().unwrap();
     assert_eq!(stored.auth_key, auth_key);
