@@ -168,6 +168,12 @@ fn main() {
         std::hint::black_box(sha256(std::hint::black_box(&block)));
     }
     report("sha256 192B", iterations, start.elapsed());
+    let start = Instant::now();
+    for _ in 0..1_000 {
+        let stream = SeededRandom::from_system().expect("stream");
+        std::hint::black_box(&stream);
+    }
+    report("seeded random from system", 1_000, start.elapsed());
     let mut padding_stream = SeededRandom::from_seed([21u8; 32]);
     let mut padding_block = [0u8; 64];
     let start = Instant::now();
