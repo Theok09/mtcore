@@ -454,7 +454,7 @@ fn session_state_roundtrips() {
         )
         .expect("encode");
     let state = session.state();
-    let restored = Session::with_state(auth_key(), state).expect("restore");
+    let restored = Session::with_state(std::sync::Arc::new(auth_key()), state).expect("restore");
     assert_eq!(restored.state(), state);
     assert_eq!(state.seq_no, 1);
     assert_eq!(

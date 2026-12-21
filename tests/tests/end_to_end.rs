@@ -128,7 +128,8 @@ fn seals_and_reopens_a_session_blob() {
     let opened = open(b"integration secret", &blob).expect("open");
     assert_eq!(opened, stored);
     assert!(open(b"wrong secret", &blob).is_err());
-    let session = Session::with_state(opened.auth_key, opened.session).expect("resume");
+    let session =
+        Session::with_state(std::sync::Arc::new(opened.auth_key), opened.session).expect("resume");
     assert_eq!(session.session_id(), 21);
     assert_eq!(session.salt(), 55);
     assert_eq!(session.state().seq_no, 4);

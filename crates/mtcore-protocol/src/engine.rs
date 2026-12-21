@@ -215,7 +215,7 @@ impl Engine {
     }
 
     pub fn resume(&mut self, auth_key: AuthKey, state: SessionState) -> Result<(), EngineError> {
-        self.session = Some(Session::with_state(auth_key, state)?);
+        self.session = Some(Session::with_state(std::sync::Arc::new(auth_key), state)?);
         self.actions.clear();
         self.kernel.step(Event::Start, &mut self.actions)?;
         self.kernel.step(Event::Connected, &mut self.actions)?;

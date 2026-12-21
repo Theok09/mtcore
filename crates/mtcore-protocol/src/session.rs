@@ -17,6 +17,7 @@ use crate::{
 use mtcore_crypto::{CryptoError, RandomSource, ige_decrypt, ige_encrypt, sha256, sha256_pair};
 use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 const SERVER_TO_CLIENT_OFFSET: usize = 8;
 const OUTBOX_LIMIT: usize = 64;
@@ -118,7 +119,7 @@ impl SessionState {
 
 #[derive(Debug)]
 pub struct Session {
-    auth_key: AuthKey,
+    auth_key: Arc<AuthKey>,
     session_id: i64,
     sequence: MessageSequence,
     salt: SaltBook,
@@ -187,6 +188,14 @@ fn padding_length(base: usize, random: &mut dyn RandomSource) -> Result<usize, S
 
 impl Session {
     pub fn new(auth_key: AuthKey, session_id: i64, salt: i64) -> Result<Self, SessionError> {
+        Self::with_shared_key(Arc::new(auth_key), session_id, salt)
+    }
+
+    pub fn with_shared_key(
+        auth_key: Arc<AuthKey>,
+        session_id: i64,
+        salt: i64,
+    ) -> Result<Self, SessionError> {
         if session_id == 0 {
             return Err(SessionError::InvalidConfiguration);
         }
@@ -206,8 +215,8 @@ impl Session {
         })
     }
 
-    pub fn with_state(auth_key: AuthKey, state: SessionState) -> Result<Self, SessionError> {
-        let mut session = Self::new(auth_key, state.session_id, state.salt)?;
+    pub fn with_state(auth_key: Arc<AuthKey>, state: SessionState) -> Result<Self, SessionError> {
+        let mut session = Self::with_shared_key(auth_key, state.session_id, state.salt)?;
         session.sequence = MessageSequence::new(state.seq_no, state.last_msg_id);
         Ok(session)
     }

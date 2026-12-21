@@ -85,11 +85,18 @@ impl From<EncodeError> for HandshakeError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthKey {
     bytes: [u8; AUTH_KEY_BYTES],
+    id: i64,
+    aux_hash: i64,
 }
 
 impl AuthKey {
     pub fn new(bytes: [u8; AUTH_KEY_BYTES]) -> Self {
-        Self { bytes }
+        let digest = sha1(&bytes);
+        Self {
+            bytes,
+            id: i64::from_le_bytes(digest[12..20].try_into().unwrap_or_default()),
+            aux_hash: i64::from_le_bytes(digest[0..8].try_into().unwrap_or_default()),
+        }
     }
 
     pub fn from_slice(bytes: &[u8]) -> Result<Self, HandshakeError> {
@@ -98,7 +105,7 @@ impl AuthKey {
         }
         let mut fixed = [0u8; AUTH_KEY_BYTES];
         fixed.copy_from_slice(bytes);
-        Ok(Self { bytes: fixed })
+        Ok(Self::new(fixed))
     }
 
     pub fn as_bytes(&self) -> &[u8; AUTH_KEY_BYTES] {
@@ -106,13 +113,11 @@ impl AuthKey {
     }
 
     pub fn id(&self) -> i64 {
-        let digest = sha1(&self.bytes);
-        i64::from_le_bytes(digest[12..20].try_into().unwrap_or_default())
+        self.id
     }
 
     pub fn aux_hash(&self) -> i64 {
-        let digest = sha1(&self.bytes);
-        i64::from_le_bytes(digest[0..8].try_into().unwrap_or_default())
+        self.aux_hash
     }
 
     pub fn nonce_hash(&self, new_nonce: &[u8; 32], tag: u8) -> [u8; 16] {

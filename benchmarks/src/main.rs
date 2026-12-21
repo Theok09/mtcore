@@ -146,6 +146,18 @@ fn main() {
     report("ige encrypt 192B", iterations, start.elapsed());
     let start = Instant::now();
     for _ in 0..iterations {
+        std::hint::black_box(mtcore_crypto::IgeCipher::new(&key));
+    }
+    report("ige cipher setup", iterations, start.elapsed());
+    let prepared = mtcore_crypto::IgeCipher::new(&key);
+    let mut prepared_block = vec![0x5au8; 192];
+    let start = Instant::now();
+    for _ in 0..iterations {
+        prepared.encrypt(&iv, &mut prepared_block).expect("encrypt");
+    }
+    report("ige encrypt prepared 192B", iterations, start.elapsed());
+    let start = Instant::now();
+    for _ in 0..iterations {
         ige_decrypt(&key, &iv, &mut block).expect("decrypt");
     }
     report("ige decrypt 192B", iterations, start.elapsed());
@@ -303,9 +315,13 @@ fn main() {
         percentile(&mut samples, 0.99).as_secs_f64() * 1e6
     );
 
+    let shared_key = std::sync::Arc::new(auth_key.clone());
     let start = Instant::now();
     let sessions: Vec<Session> = (0..10_000)
-        .map(|index| Session::new(auth_key.clone(), index + 1, 11).expect("session"))
+        .map(|index| {
+            Session::with_shared_key(std::sync::Arc::clone(&shared_key), index + 1, 11)
+                .expect("session")
+        })
         .collect();
     let elapsed = start.elapsed();
     println!(

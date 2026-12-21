@@ -4,7 +4,7 @@ An experimental Rust foundation for MTProto, structured as a sans-I/O workspace.
 
 ## Performance
 
-A 128-byte message costs roughly 0.9 microseconds to seal and 0.6 to open on an M-series laptop, with hardware AES (`aes_armv8` configuration flag), the assembly SHA-256 backend and a fat-LTO release profile, all measured rather than assumed. Reproduce with `cargo run --release -p mtcore-benchmarks`; details and earlier numbers are in [MTProto layers](docs/mtproto-layers.md).
+A 128-byte message costs roughly 0.7 microseconds to seal and 0.4 to open on an M-series laptop, with hardware AES (`aes_armv8` configuration flag), the assembly SHA-256 backend, a cached authorization-key hash and a fat-LTO release profile, all measured rather than assumed. Reproduce with `cargo run --release -p mtcore-benchmarks`; details and earlier numbers are in [MTProto layers](docs/mtproto-layers.md).
 
 ## Workspace
 
