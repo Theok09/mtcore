@@ -69,5 +69,25 @@ class HandshakeTests(unittest.IsolatedAsyncioTestCase):
         sender.disconnect.assert_awaited_once()
 
 
+class ProductionProbeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_production_config_disconnects(self):
+        import production_probe
+        client = AsyncMock()
+        client.return_value.test_mode = False
+        with contextlib.redirect_stdout(io.StringIO()):
+            await production_probe.probe(client, object())
+        client.connect.assert_awaited_once()
+        client.disconnect.assert_awaited_once()
+        client.send_message.assert_not_awaited()
+
+    async def test_test_environment_rejected(self):
+        import production_probe
+        client = AsyncMock()
+        client.return_value.test_mode = True
+        with self.assertRaises(RuntimeError):
+            await production_probe.probe(client, object())
+        client.disconnect.assert_awaited_once()
+
+
 if __name__ == "__main__":
     unittest.main()

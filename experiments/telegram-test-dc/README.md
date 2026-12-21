@@ -1,6 +1,6 @@
 # Telegram test-server experiment
 
-This standalone Python experiment uses Telethon 1.46.0 and an in-memory session to explore a vertical slice against Telegram's test DC 2. It does not use or validate mtcore's Rust transport, TL codec, state machine, or cryptography. No account data or session key is persisted by this experiment. It does not connect to Telegram's production servers.
+This standalone Python experiment uses Telethon 1.46.0 and an in-memory session to explore a vertical slice against Telegram's test DC 2. It does not use or validate mtcore's Rust transport, TL codec, state machine, or cryptography. No account data or session key is persisted by this experiment. The test-server probe does not connect to Telegram production servers; the explicitly named production probe described below does.
 
 ## Setup
 
@@ -49,3 +49,13 @@ python experiments/telegram-test-dc/handshake_probe.py
 ```
 
 This separate Telethon-based probe creates a temporary authorization key with test DC 2, sends an encrypted MTProto ping and validates its pong. It does not need `TG_API_ID`, does not log in, send a chat message or save a session. It exercises Telethon's MTProto implementation, not the Rust `mtcore` handshake. The key is held only in memory.
+
+## Production connection-only probe
+
+An explicit separate command uses Telethon's default production endpoint and an in-memory session:
+
+```sh
+python experiments/telegram-test-dc/production_probe.py
+```
+
+It requires the same `TG_API_ID` and `TG_API_HASH` environment variables. The command connects and requests server configuration, verifies that the configuration is not marked as test, and disconnects. It does not request a code, log in, send a chat message, persist a session, or validate the API Hash for login. It does not use mtcore's Rust protocol core.
