@@ -649,7 +649,7 @@ impl MtProtoClient {
                                 wait_only = true;
                             }
                             _ => {
-                                reuse_id = false;
+                                reuse_id = true;
                             }
                         }
                         resend = true;

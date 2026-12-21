@@ -756,7 +756,7 @@ fn state_info(request_id: i64, statuses: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn a_timed_out_request_is_checked_and_resent_with_a_new_id() {
+fn a_timed_out_request_is_checked_and_resent_with_the_same_id() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = mpsc::channel();
@@ -811,7 +811,7 @@ fn a_timed_out_request_is_checked_and_resent_with_a_new_id() {
     let response = client.invoke(&[7, 7, 7, 7]).expect("response");
     assert_eq!(response, vec![4, 3, 2, 1]);
     let (first_id, second_id) = receiver.recv().expect("ids");
-    assert_ne!(first_id, second_id);
+    assert_eq!(first_id, second_id);
     handle.join().expect("server");
 }
 
@@ -1291,4 +1291,72 @@ fn a_late_duplicate_answer_never_leaks_into_the_next_request() {
         vec![0xcd, 0xcd, 0xcd, 0xcd]
     );
     handle.join().expect("server");
+}
+
+#[test]
+fn a_dropped_request_is_resent_without_executing_twice() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let server_address = listener.local_addr().unwrap();
+    let (done_sender, done_receiver) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [0x5a; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: (1_783_001_185i64 << 32) + 1,
+            seq_no: 0,
+            random: FixedRandom(1),
+            prime: None,
+        };
+        let mut server = server.handshake();
+        done_sender.send(()).unwrap();
+        let mut first = 0i64;
+        let mut copies = 0usize;
+        while copies < 2 {
+            for message in server.expect_requests() {
+                if u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0x2bad_2bad {
+                    copies += 1;
+                    if copies == 1 {
+                        first = message.msg_id;
+                    } else if message.msg_id != first {
+                        server.send_encrypted(&rpc_result(message.msg_id, &[7, 7, 7, 7]), true);
+                        return 1;
+                    }
+                }
+            }
+        }
+        server.send_encrypted(&rpc_result(first, &[7, 7, 7, 7]), true);
+        copies
+    });
+    let address = support::spawn_lossy_relay(server_address, 4);
+    let mut client = MtProtoClient::connect(ClientConfig {
+        address,
+        dc: 2,
+        test: true,
+        transport: Transport::Intermediate,
+        limits: ResourceLimits::default(),
+        budget: MemoryBudget::new(8 * 1024 * 1024),
+        timeout: Duration::from_millis(400),
+        server_keys: vec![fixture_key()],
+        session_id: Some(42),
+        obfuscate: false,
+        temporary_key_expiry: None,
+        max_attempts: 5,
+        max_flood_wait: Duration::from_secs(0),
+        resume: None,
+    })
+    .expect("connect");
+    done_receiver.recv().expect("handshake");
+    let response = client
+        .invoke(&[0xad, 0x2b, 0xad, 0x2b])
+        .expect("invoke survives a dropped frame");
+    assert_eq!(response, vec![7, 7, 7, 7]);
+    assert_eq!(handle.join().expect("server"), 2);
 }
