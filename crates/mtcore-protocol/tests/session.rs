@@ -1,6 +1,7 @@
 mod support;
 
 use mtcore_crypto::{ige_decrypt, ige_encrypt, sha256};
+use mtcore_protocol::Body;
 use mtcore_protocol::parallel::WorkerPool;
 use mtcore_protocol::{AuthKey, Incoming, Message, Session, SessionError, SessionState};
 use support::hex;
@@ -222,7 +223,7 @@ fn decodes_rpc_result_and_error() {
         session.decode(&payload).expect("decode"),
         vec![Incoming::RpcResult {
             request_id: 42,
-            body: vec![9, 8, 7, 4]
+            body: Body::from_vec(vec![9, 8, 7, 4])
         }]
     );
     let payload = server.seal(3, &rpc_result_body(43, &rpc_error_body(400, "FLOOD_WAIT")));
@@ -254,11 +255,11 @@ fn decodes_containers_and_salt_changes() {
         vec![
             Incoming::RpcResult {
                 request_id: 50,
-                body: vec![1, 2, 3, 4]
+                body: Body::from_vec(vec![1, 2, 3, 4])
             },
             Incoming::RpcResult {
                 request_id: 51,
-                body: vec![5, 6, 7, 8]
+                body: Body::from_vec(vec![5, 6, 7, 8])
             }
         ]
     );
@@ -382,7 +383,7 @@ fn updates_are_forwarded_verbatim() {
     assert_eq!(
         session.decode(&server.seal(1, &updates)).expect("decode"),
         vec![Incoming::Update {
-            body: updates.clone()
+            body: Body::from_vec(updates.clone())
         }]
     );
     assert_eq!(session.pending_ack_count(), 1);

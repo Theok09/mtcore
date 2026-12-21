@@ -393,7 +393,7 @@ impl InFlight {
 fn route(client: &mut MtProtoClient, state: &mut InFlight, incoming: Incoming) {
     match incoming {
         Incoming::RpcResult { request_id, body } => {
-            settle(client, state, request_id, Outcome::Body(body))
+            settle(client, state, request_id, Outcome::Body(body.to_vec()))
         }
         Incoming::RpcError {
             request_id,

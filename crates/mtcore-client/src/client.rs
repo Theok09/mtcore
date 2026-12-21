@@ -453,7 +453,7 @@ impl MtProtoClient {
                             if let Some(index) = ids.iter().position(|id| *id == request_id)
                                 && results[index].is_none()
                             {
-                                results[index] = Some(body);
+                                results[index] = Some(body.to_vec());
                                 remaining -= 1;
                             }
                         }
@@ -655,7 +655,7 @@ impl MtProtoClient {
                         Incoming::RpcResult {
                             request_id: id,
                             body,
-                        } if id == request_id => return Ok(body),
+                        } if id == request_id => return Ok(body.to_vec()),
                         other => self.dispatch_service(other)?,
                     }
                 }
@@ -763,7 +763,7 @@ impl MtProtoClient {
                         Incoming::RpcResult {
                             request_id: id,
                             body,
-                        } if id == request_id => return Ok(body),
+                        } if id == request_id => return Ok(body.to_vec()),
                         Incoming::RpcError {
                             request_id: id,
                             code,
@@ -1025,7 +1025,7 @@ impl MtProtoClient {
     fn dispatch_service(&mut self, incoming: Incoming) -> Result<(), ClientError> {
         match incoming {
             Incoming::Update { body } => {
-                self.updates.push(body);
+                self.updates.push(body.to_vec());
                 Ok(())
             }
             Incoming::Ping {

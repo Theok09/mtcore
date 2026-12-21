@@ -682,8 +682,8 @@ impl Session {
         if let Some(error) = failure {
             return Err(error);
         }
-        for plaintext in &plaintexts {
-            self.apply_plaintext(plaintext, incoming)?;
+        for plaintext in plaintexts {
+            self.apply_owned(plaintext, incoming)?;
         }
         Ok(())
     }
@@ -764,7 +764,7 @@ impl Session {
                 return Err(SessionError::Truncated);
             };
             for plaintext in plaintexts {
-                self.apply_plaintext(&plaintext, incoming)?;
+                self.apply_owned(plaintext, incoming)?;
             }
         }
         Ok(recycled)
@@ -775,6 +775,29 @@ impl Session {
         plaintext: &[u8],
         incoming: &mut Vec<Incoming>,
     ) -> Result<(), SessionError> {
+        let buffer = std::sync::Arc::new(plaintext.to_vec());
+        self.apply_shared(&buffer, incoming)
+    }
+
+    fn apply_owned(
+        &mut self,
+        plaintext: Vec<u8>,
+        incoming: &mut Vec<Incoming>,
+    ) -> Result<(), SessionError> {
+        let buffer = std::sync::Arc::new(plaintext);
+        self.apply_shared(&buffer, incoming)
+    }
+
+    fn apply_shared(
+        &mut self,
+        buffer: &std::sync::Arc<Vec<u8>>,
+        incoming: &mut Vec<Incoming>,
+    ) -> Result<(), SessionError> {
+        let source = BodySource {
+            plaintext: buffer.as_slice(),
+            owner: buffer,
+        };
+        let plaintext = buffer.as_slice();
         let mut reader = TlReader::new(plaintext, plaintext.len(), 1);
         let salt = reader.read_i64()?;
         let session_id = reader.read_i64()?;
@@ -815,7 +838,13 @@ impl Session {
         }
         self.seen.push_back(msg_id);
         let previous_salt = self.salt.current();
-        self.dispatch(&plaintext[body_start..body_end], seq_no, msg_id, incoming)?;
+        self.dispatch(
+            &source,
+            &plaintext[body_start..body_end],
+            seq_no,
+            msg_id,
+            incoming,
+        )?;
         if seq_no & 1 == 1 {
             self.acknowledge(msg_id);
         }
@@ -827,6 +856,7 @@ impl Session {
 
     fn dispatch(
         &mut self,
+        source: &BodySource<'_>,
         body: &[u8],
         seq_no: i32,
         msg_id: i64,
@@ -843,14 +873,20 @@ impl Session {
                     if entry.msg_id >= msg_id {
                         return Err(SessionError::InvalidContainer);
                     }
-                    self.dispatch(entry.body, entry.seq_no, entry.msg_id, incoming)?;
+                    self.dispatch(source, entry.body, entry.seq_no, entry.msg_id, incoming)?;
                 }
                 Ok(())
             }
             GZIP_PACKED => {
-                let packed = gzip::decompress(body, self.decompressed_limit)
-                    .map_err(|_| SessionError::InvalidLength)?;
-                self.dispatch(&packed, seq_no, msg_id, incoming)
+                let packed = std::sync::Arc::new(
+                    gzip::decompress(body, self.decompressed_limit)
+                        .map_err(|_| SessionError::InvalidLength)?,
+                );
+                let owned = BodySource {
+                    plaintext: packed.as_slice(),
+                    owner: &packed,
+                };
+                self.dispatch(&owned, packed.as_slice(), seq_no, msg_id, incoming)
             }
             RPC_RESULT => {
                 let request_id = reader.read_i64()?;
@@ -875,10 +911,11 @@ impl Session {
                         && u32::from_le_bytes(result[..4].try_into().unwrap_or_default())
                             == gzip::GZIP_CONSTRUCTOR
                     {
-                        gzip::decompress(result, self.decompressed_limit)
-                            .map_err(|_| SessionError::InvalidLength)?
+                        let packed = gzip::decompress(result, self.decompressed_limit)
+                            .map_err(|_| SessionError::InvalidLength)?;
+                        crate::message::Body::from_vec(packed)
                     } else {
-                        result.to_vec()
+                        source.view(result)
                     };
                     incoming.push(Incoming::RpcResult { request_id, body });
                 }
@@ -981,7 +1018,7 @@ impl Session {
             }
             UPDATES | UPDATES_COMBINED | UPDATE_SHORT | UPDATES_TOO_LONG => {
                 incoming.push(Incoming::Update {
-                    body: body.to_vec(),
+                    body: source.view(body),
                 });
                 Ok(())
             }
@@ -989,15 +1026,37 @@ impl Session {
                 if seq_no & 1 == 0 {
                     incoming.push(Incoming::Unsupported {
                         constructor: other,
-                        body: body.to_vec(),
+                        body: source.view(body),
                     });
                     return Ok(());
                 }
                 incoming.push(Incoming::Update {
-                    body: body.to_vec(),
+                    body: source.view(body),
                 });
                 Ok(())
             }
+        }
+    }
+}
+
+struct BodySource<'a> {
+    plaintext: &'a [u8],
+    owner: &'a std::sync::Arc<Vec<u8>>,
+}
+
+impl<'a> BodySource<'a> {
+    fn view(&self, slice: &[u8]) -> crate::message::Body {
+        let base = self.plaintext.as_ptr() as usize;
+        let start = slice.as_ptr() as usize;
+        if start >= base && start + slice.len() <= base + self.plaintext.len() {
+            let offset = start - base;
+            crate::message::Body::new(
+                std::sync::Arc::clone(self.owner),
+                offset,
+                offset + slice.len(),
+            )
+        } else {
+            crate::message::Body::from_vec(slice.to_vec())
         }
     }
 }

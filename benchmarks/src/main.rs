@@ -625,6 +625,34 @@ fn main() {
         });
     }
 
+    {
+        let bodies: Vec<Vec<u8>> = (0..32).map(|index| vec![index as u8; 120]).collect();
+        let entries: Vec<mtcore_protocol::ContainerEntry<'_>> = bodies
+            .iter()
+            .enumerate()
+            .map(|(index, body)| mtcore_protocol::ContainerEntry {
+                body: body.as_slice(),
+                msg_id: 1_782_999_999_000_000_001 + index as i64 * 4,
+                seq_no: 1,
+            })
+            .collect();
+        let container = mtcore_protocol::write_container(&entries).expect("container");
+        let sealed = server_seal(&auth_key, &container, 1_783_000_000_000_000_001);
+        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+        let mut items = Vec::new();
+        let start = Instant::now();
+        for _ in 0..64 {
+            session.decode_into(&sealed, &mut items).expect("decode");
+            std::hint::black_box(items.len());
+        }
+        report("container 32 messages x120B", 64, start.elapsed());
+        measure_allocations("container 32 messages x120B", 64, || {
+            let mut items = Vec::new();
+            session.decode_into(&sealed, &mut items).expect("decode");
+            std::hint::black_box(items.len());
+        });
+    }
+
     let small_frames: Vec<Vec<u8>> = (0..64)
         .map(|index| {
             server_seal(
