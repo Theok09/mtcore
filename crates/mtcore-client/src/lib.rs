@@ -10,6 +10,7 @@ pub mod media;
 pub mod persistence;
 pub mod rpc;
 mod scheduler;
+pub mod scripted;
 mod updates;
 
 pub use binding::{BindError, BindRequest, build_bind_request};

@@ -324,3 +324,13 @@ stress: 1000000 requests in 2.014813834s (496324 req/s) p50 120us
 
 The 39 MiB of growth in that row is the request bitmap and the pending vector, not
 the engine; it is reported here so nobody reads it as steady-state memory.
+
+### Runtime abstraction cost
+
+`MtProtoClient` now talks to a `Link` trait instead of a concrete transport, with
+`Box<dyn Link>` so the production path stays the same code. Measured after the
+change: seal 0.62 us, open 0.41 us for a 128-byte message, 3101 MB/s for 64 frames
+of 4 KiB on eight workers and 2719 frames/ms for 64 frames of 128 bytes, which is
+inside the range measured before the abstraction (0.62-0.67 us, 0.40-0.47 us,
+3006-3176 MB/s, 2758-2811 frames/ms). No regression is claimed or observed, and
+the one dynamic dispatch per frame is not measurable at these sizes.

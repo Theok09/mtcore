@@ -73,6 +73,29 @@ Closed since the last pass:
   rejects a repeat, and the key is caller-supplied: it is never derived from the
   session and rotating it means re-saving.
 
+Delivered for deterministic testing:
+
+- `mtcore_network::Link` is the transport interface the client speaks to, with the
+  production `TcpTransport` implementing it unchanged and no behaviour change.
+- `mtcore_client::scripted::ScriptedLink` replays a script of deliver, deliver
+  fragmented, silence and disconnect events, records the frames the client sent,
+  keeps a trace of what it did, and can answer with a responder closure so a
+  scenario reacts to what the client actually sends instead of guessing timing.
+- `MtProtoClient::swap_link` lets a test replace the transport under a live
+  session, which is how the recovery scenarios are meant to be driven.
+
+Not delivered yet, with the exact blocker:
+
+- Virtual time. The client reads `Instant::now()` in thirteen places and the
+  concurrent engine stores `Instant` deadlines, and `Instant` has no public
+  constructor, so a virtual clock needs those fields changed to a monotonic
+  microsecond type first. That refactor is the next step and is why deadline
+  tests still use real time.
+- The scripted recovery tests. The first attempt built server frames by hand and
+  the session rejected them; the replies have to be produced through the same
+  sealing path the mock server uses (salt, session id, odd msg ids, content
+  reserved seq numbers) rather than assembled in the test.
+
 Open and blocking:
 
 | blocker | why it blocks | what it needs |

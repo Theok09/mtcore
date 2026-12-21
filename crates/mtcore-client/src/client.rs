@@ -55,6 +55,16 @@ pub enum ClientError {
     Unsupported,
 }
 
+impl std::fmt::Debug for MtProtoClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MtProtoClient")
+            .field("dc", &self.dc)
+            .field("closed", &self.closed)
+            .finish()
+    }
+}
+
 impl std::fmt::Display for ClientError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -147,9 +157,8 @@ impl From<EngineError> for ClientError {
     }
 }
 
-#[derive(Debug)]
 pub struct MtProtoClient {
-    transport: TcpTransport,
+    transport: Box<dyn mtcore_network::Link>,
     config: ClientConfig,
     engine: ProtocolEngine,
     server_time: i32,
@@ -184,7 +193,8 @@ impl MtProtoClient {
         let mut attempt = 0u32;
         loop {
             attempt += 1;
-            let mut transport = open_transport(&config, &mut random)?;
+            let mut transport: Box<dyn mtcore_network::Link> =
+                Box::new(open_transport(&config, &mut random)?);
             let mut engine = ProtocolEngine::new(
                 config.limits,
                 &config.budget,
@@ -268,6 +278,16 @@ impl MtProtoClient {
         self.dc
     }
 
+    #[doc(hidden)]
+    pub fn swap_link(&mut self, link: Box<dyn mtcore_network::Link>) {
+        self.transport = link;
+    }
+
+    #[doc(hidden)]
+    pub fn link_is_closed(&self) -> bool {
+        self.transport.is_closed()
+    }
+
     pub(crate) fn reconnect(&mut self) -> Result<(), ClientError> {
         let state = self.resume_state();
         let mut random = SystemRandom::new();
@@ -280,7 +300,7 @@ impl MtProtoClient {
             self.config.test,
         );
         engine.resume(state.auth_key, state.session)?;
-        self.transport = transport;
+        self.transport = Box::new(transport);
         self.engine = engine;
         Ok(())
     }
@@ -909,7 +929,7 @@ impl MtProtoClient {
         let mut decoded = false;
         let mut failure: Option<ClientError> = None;
         loop {
-            while self.transport.process_next(|item| {
+            while self.transport.process_next(&mut |item| {
                 if let Item::Frame(data) = item {
                     if !decoded && failure.is_none() {
                         match self.engine.decode_into(data, out, at) {
@@ -958,7 +978,7 @@ impl MtProtoClient {
         let mut decoded: Option<Vec<Incoming>> = None;
         let mut failure: Option<ClientError> = None;
         loop {
-            while self.transport.process_next(|item| {
+            while self.transport.process_next(&mut |item| {
                 if let Item::Frame(data) = item {
                     if decoded.is_none() && failure.is_none() {
                         match self.engine.decode_at(data, at) {
@@ -1140,7 +1160,7 @@ impl MtProtoClient {
     pub fn close(&mut self) -> Result<(), ClientError> {
         self.closed = true;
         let _ = self.engine.close();
-        self.transport.close().map_err(NetworkError::Io)?;
+        self.transport.close()?;
         Ok(())
     }
 }
@@ -1185,7 +1205,7 @@ fn open_transport(
 
 fn begin_and_accept(
     engine: &mut ProtocolEngine,
-    transport: &mut TcpTransport,
+    transport: &mut dyn mtcore_network::Link,
     mode: HandshakeMode,
     clock: i64,
     random: &mut SystemRandom,
@@ -1201,10 +1221,10 @@ fn begin_and_accept(
     }
 }
 
-fn next_frame(transport: &mut TcpTransport) -> Result<Vec<u8>, ClientError> {
+fn next_frame(transport: &mut dyn mtcore_network::Link) -> Result<Vec<u8>, ClientError> {
     loop {
         let mut frame = None;
-        while transport.process_next(|item| {
+        while transport.process_next(&mut |item| {
             if let Item::Frame(data) = item {
                 if frame.is_none() {
                     frame = Some(data.to_vec());

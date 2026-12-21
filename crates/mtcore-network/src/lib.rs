@@ -81,6 +81,17 @@ impl Stream {
     }
 }
 
+pub trait Link: Send {
+    fn send(&mut self, payload: &[u8], padding: &[u8], quick_ack: bool)
+    -> Result<(), NetworkError>;
+    fn send_frame(&mut self, payload: &[u8]) -> Result<(), NetworkError>;
+    fn process_next(&mut self, visitor: &mut dyn FnMut(Item<'_>)) -> Result<bool, NetworkError>;
+    fn read_more(&mut self) -> Result<usize, NetworkError>;
+    fn set_read_timeout(&mut self, timeout: Duration) -> Result<(), NetworkError>;
+    fn close(&mut self) -> Result<(), NetworkError>;
+    fn is_closed(&self) -> bool;
+}
+
 #[derive(Debug)]
 pub struct TcpTransport {
     stream: Stream,
@@ -330,5 +341,75 @@ impl TcpTransport {
     pub fn close(&mut self) -> io::Result<()> {
         self.closed = true;
         self.stream.shutdown(Shutdown::Both)
+    }
+}
+
+impl Link for Box<dyn Link> {
+    fn send(
+        &mut self,
+        payload: &[u8],
+        padding: &[u8],
+        quick_ack: bool,
+    ) -> Result<(), NetworkError> {
+        (**self).send(payload, padding, quick_ack)
+    }
+
+    fn send_frame(&mut self, payload: &[u8]) -> Result<(), NetworkError> {
+        (**self).send_frame(payload)
+    }
+
+    fn process_next(&mut self, visitor: &mut dyn FnMut(Item<'_>)) -> Result<bool, NetworkError> {
+        (**self).process_next(visitor)
+    }
+
+    fn read_more(&mut self) -> Result<usize, NetworkError> {
+        (**self).read_more()
+    }
+
+    fn set_read_timeout(&mut self, timeout: Duration) -> Result<(), NetworkError> {
+        (**self).set_read_timeout(timeout)
+    }
+
+    fn close(&mut self) -> Result<(), NetworkError> {
+        (**self).close()
+    }
+
+    fn is_closed(&self) -> bool {
+        (**self).is_closed()
+    }
+}
+
+impl Link for TcpTransport {
+    fn send(
+        &mut self,
+        payload: &[u8],
+        padding: &[u8],
+        quick_ack: bool,
+    ) -> Result<(), NetworkError> {
+        TcpTransport::send(self, payload, padding, quick_ack)
+    }
+
+    fn send_frame(&mut self, payload: &[u8]) -> Result<(), NetworkError> {
+        TcpTransport::send_frame(self, payload)
+    }
+
+    fn process_next(&mut self, visitor: &mut dyn FnMut(Item<'_>)) -> Result<bool, NetworkError> {
+        TcpTransport::process_next(self, visitor)
+    }
+
+    fn read_more(&mut self) -> Result<usize, NetworkError> {
+        TcpTransport::read_more(self)
+    }
+
+    fn set_read_timeout(&mut self, timeout: Duration) -> Result<(), NetworkError> {
+        TcpTransport::set_read_timeout(self, timeout)
+    }
+
+    fn close(&mut self) -> Result<(), NetworkError> {
+        TcpTransport::close(self).map_err(NetworkError::Io)
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed
     }
 }
