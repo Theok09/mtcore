@@ -1,0 +1,14 @@
+[package]
+name = "mtcore-framing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+mtcore-buffer = { path = "../mtcore-buffer" }
+
+[[bench]]
+name = "framing"
+harness = false
+

@@ -1,0 +1,39 @@
+[package]
+name = "mtcore-fuzz"
+version = "0.0.0"
+publish = false
+license = "MIT OR Apache-2.0"
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+mtcore-tl = { path = "../crates/mtcore-tl" }
+mtcore-framing = { path = "../crates/mtcore-framing" }
+mtcore-protocol = { path = "../crates/mtcore-protocol" }
+mtcore-types = { path = "../crates/mtcore-types" }
+
+[[bin]]
+name = "tl_reader"
+path = "fuzz_targets/tl_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "framing"
+path = "fuzz_targets/framing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "engine"
+path = "fuzz_targets/engine.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

@@ -1,0 +1,15 @@
+[package]
+name = "mtcore-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+mtcore-buffer = { path = "../mtcore-buffer" }
+mtcore-framing = { path = "../mtcore-framing" }
+mtcore-types = { path = "../mtcore-types" }
+mtcore-protocol = { path = "../mtcore-protocol" }
+
+[dev-dependencies]
+mtcore-tl = { path = "../mtcore-tl" }

@@ -1,0 +1,37 @@
+# mtcore
+
+An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It does not connect to Telegram or implement authentication, encryption, sessions, RPC, transport obfuscation, or a complete protocol client. APIs and defaults are provisional.
+
+## Workspace
+
+- `mtcore-types`: shared `ResourceLimits` defaults and fields.
+- `mtcore-buffer`: a logically bounded byte buffer with optional shared logical-byte budget, head-offset consumption and occasional compaction.
+- `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. No schema or recursive object decoder is implemented.
+- `mtcore-framing`: abridged, intermediate, padded intermediate, and full transport framing, quick-ack recognition, transport errors, and CRC32.
+- `mtcore-protocol`: a deterministic, synchronous connection lifecycle event/action kernel with atomic transitions.
+- `mtcore-sim`: deterministic event replay plus a virtual-time simulator with scripted connection outcomes, timer scheduling, bounded queues, and integration with the real framing decoder and bounded buffer.
+
+## Commands
+
+```sh
+cargo test --workspace --locked
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo bench --workspace --locked
+```
+
+## Status
+
+Phase 01 is a foundation in progress, not a complete or production-ready phase. Implemented and locally verified: TL primitives and boundary/property tests, framing envelopes and independent CRC fixtures, bounded buffer integration, protocol transition table and tests, virtual-time simulator, benchmark harness, and short fuzz smoke runs. Miri, sustained fuzzing, cross-platform CI execution, dependency audits, and full Telegram interoperability are not verified. See [acceptance status](specifications/phase-01-acceptance.md), [architecture](specifications/architecture.md), [invariants](specifications/invariants.md), [threat model](specifications/threat-model.md), and [benchmarks](specifications/benchmarks.md). Implementations are not independently audited.
+
+## Fuzzing
+
+With nightly Rust and cargo-fuzz installed, from the `fuzz` directory run:
+
+```sh
+cargo +nightly fuzz run tl_reader -- -max_total_time=10
+cargo +nightly fuzz run framing -- -max_total_time=10
+cargo +nightly fuzz run engine -- -max_total_time=10
+```
+
+The project uses the existing `MIT OR Apache-2.0` package license designation. Dependency license policy is recorded in `deny.toml`; NCSA is allowed for the fuzzing toolchain. See `LICENSE-MIT` and `LICENSE-APACHE`.

@@ -1,0 +1,13 @@
+[package]
+name = "mtcore-tl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bench]]
+name = "tl"
+harness = false
+
+[dependencies]
+mtcore-types = { path = "../mtcore-types" }
