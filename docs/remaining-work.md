@@ -169,3 +169,22 @@ Measured state and what each item would buy:
 | Multi-buffer AES/SHA | research | no library in the dependency set offers it |
 | Binary schema | open | versioned format with bounds validation |
 | Custom unsafe AES | rejected | stays on `forbid(unsafe_code)` |
+
+## Buffer pool, scratch buffers and the send path
+
+`BufferPool` hands out plaintext buffers and takes them back when the last body
+view over them is dropped, which closes three items at once: plaintext buffers
+are reused, workers fill the buffer they were handed instead of allocating a new
+one per frame, and buffers are held in a size class so a recycled buffer keeps
+its capacity and stays on the same alignment.
+
+The pool is shared through an `Arc` and its free list sits behind a mutex, so a
+very high worker count would contend on it. Decoding 64 frames of 4 KiB with
+eight workers still gained throughput, and the measurement is recorded, but a
+lock-free free list is the next step if contention shows up on a machine with
+more cores.
+
+`TcpTransport::send_frame` writes the length prefix and the payload as two slices
+through `write_vectored` with partial-write handling. The padded and full
+transports still build a framed buffer, and the obfuscated stream has to join its
+slices because its keystream depends on the byte position.

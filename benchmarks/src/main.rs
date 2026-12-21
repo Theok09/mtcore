@@ -623,6 +623,31 @@ fn main() {
                 .expect("pooled");
             std::hint::black_box((items.len(), recycled.len()));
         });
+        let buffers = Arc::new(mtcore_protocol::BufferPool::new(8 * 1024, 64));
+        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+        session.set_buffer_pool(Arc::clone(&buffers));
+        let mut pool = WorkerPool::new(8);
+        for _ in 0..4 {
+            let frames = parallel_frames.clone();
+            let mut items = Vec::new();
+            let _ = session
+                .decode_frames_pooled(&mut pool, frames, &mut items)
+                .expect("warm pooled decode");
+        }
+        measure_allocations("pooled decode with buffers", 8, || {
+            let frames = parallel_frames.clone();
+            let mut items = Vec::new();
+            let recycled = session
+                .decode_frames_pooled(&mut pool, frames, &mut items)
+                .expect("pooled");
+            std::hint::black_box((items.len(), recycled.len()));
+        });
+        println!(
+            "{:<30} {:>10.2} us p50 {:>7.2} us",
+            "buffer pool reuse",
+            buffers.reused() as f64,
+            buffers.created() as f64
+        );
     }
 
     {

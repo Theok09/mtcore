@@ -118,6 +118,16 @@ impl Engine {
         self.actions.as_slice()
     }
 
+    pub fn set_buffer_pool(&mut self, pool: std::sync::Arc<crate::pool::BufferPool>) -> bool {
+        match self.session.as_mut() {
+            Some(session) => {
+                session.set_buffer_pool(pool);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn set_outbox_limit(&mut self, limit: usize) -> bool {
         match self.session.as_mut() {
             Some(session) => {

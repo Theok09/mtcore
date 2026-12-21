@@ -2,6 +2,7 @@
 
 pub mod generated;
 pub mod parallel;
+pub mod pool;
 
 mod ack;
 mod auth;
@@ -28,6 +29,7 @@ pub use container::{ContainerEntry, container_message_id, read_container, write_
 pub use engine::{Engine, EngineError, EngineState};
 pub use gzip::{DEFAULT_DECOMPRESSED_LIMIT, GzipError, decompress};
 pub use message::{Body, Incoming, Message};
+pub use pool::{BufferPool, PooledBuffer};
 pub use recovery::{
     BadMessageAction, MAX_FUTURE_SECONDS, MAX_PAST_SECONDS, action_for, flood_wait_seconds,
     is_recoverable, message_id_in_window, server_message_time,

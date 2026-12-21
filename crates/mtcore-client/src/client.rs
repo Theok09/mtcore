@@ -220,6 +220,10 @@ impl MtProtoClient {
                 }
             };
             engine.establish(session_id, &mut random)?;
+            engine.set_buffer_pool(std::sync::Arc::new(mtcore_protocol::BufferPool::new(
+                config.budget.limit().clamp(4096, 64 * 1024),
+                64,
+            )));
             let server_time = engine.server_time().unwrap_or(0);
             let clock_offset = i64::from(server_time) - clock;
             return Ok(Self {
@@ -858,7 +862,7 @@ impl MtProtoClient {
 
     pub(crate) fn send_payload(&mut self, payload: &[u8]) -> Result<(), ClientError> {
         self.transport
-            .send(payload, &[], false)
+            .send_frame(payload)
             .map_err(ClientError::Network)
     }
 

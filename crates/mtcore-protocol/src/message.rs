@@ -1,28 +1,58 @@
 #[derive(Debug, Clone)]
 pub struct Body {
-    buffer: std::sync::Arc<Vec<u8>>,
+    storage: Storage,
     start: usize,
     end: usize,
+}
+
+#[derive(Debug, Clone)]
+enum Storage {
+    Shared(std::sync::Arc<Vec<u8>>),
+    Pooled(crate::pool::PooledBuffer),
+}
+
+impl Storage {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Shared(buffer) => buffer.as_slice(),
+            Self::Pooled(buffer) => buffer.as_slice(),
+        }
+    }
 }
 
 impl Body {
     pub fn new(buffer: std::sync::Arc<Vec<u8>>, start: usize, end: usize) -> Self {
         let end = end.min(buffer.len());
         let start = start.min(end);
-        Self { buffer, start, end }
+        Self {
+            storage: Storage::Shared(buffer),
+            start,
+            end,
+        }
+    }
+
+    pub fn pooled(buffer: &crate::pool::PooledBuffer, start: usize, end: usize) -> Self {
+        let end = end.min(buffer.len());
+        let start = start.min(end);
+        Self {
+            storage: Storage::Pooled(buffer.clone()),
+            start,
+            end,
+        }
     }
 
     pub fn from_vec(bytes: Vec<u8>) -> Self {
         let end = bytes.len();
         Self {
-            buffer: std::sync::Arc::new(bytes),
+            storage: Storage::Shared(std::sync::Arc::new(bytes)),
             start: 0,
             end,
         }
     }
 
     pub fn as_slice(&self) -> &[u8] {
-        &self.buffer[self.start..self.end]
+        let slice = self.storage.as_slice();
+        &slice[self.start.min(slice.len())..self.end.min(slice.len())]
     }
 
     pub fn to_vec(&self) -> Vec<u8> {
@@ -40,7 +70,7 @@ impl Body {
     pub fn shared(buffer: &std::sync::Arc<Vec<u8>>) -> Self {
         let end = buffer.len();
         Self {
-            buffer: std::sync::Arc::clone(buffer),
+            storage: Storage::Shared(std::sync::Arc::clone(buffer)),
             start: 0,
             end,
         }

@@ -59,6 +59,13 @@ impl Stream {
         }
     }
 
+    fn write_vectored(&mut self, slices: &[std::io::IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Self::Plain(stream) => std::io::Write::write_vectored(stream, slices),
+            Self::Obfuscated(stream) => stream.write_vectored(slices),
+        }
+    }
+
     fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         match self {
             Self::Plain(stream) => stream.write_all(data),
@@ -77,6 +84,7 @@ impl Stream {
 #[derive(Debug)]
 pub struct TcpTransport {
     stream: Stream,
+    transport: Transport,
     input: LimitedBuffer,
     decoder: Decoder,
     encoder: Encoder,
@@ -107,6 +115,7 @@ impl TcpTransport {
             .write_all(client_preamble(transport))
             .map_err(NetworkError::Io)?;
         Ok(Self {
+            transport,
             stream: Stream::Plain(Box::new(stream)),
             input: LimitedBuffer::with_budget(limits.max_buffer_bytes, &budget),
             decoder: Decoder::new(transport, limits.max_frame_bytes),
@@ -143,6 +152,7 @@ impl TcpTransport {
                 }
             })?;
         Ok(Self {
+            transport,
             stream: Stream::Obfuscated(Box::new(stream)),
             input: LimitedBuffer::with_budget(limits.max_buffer_bytes, &budget),
             decoder: Decoder::new(transport, limits.max_frame_bytes),
@@ -170,6 +180,75 @@ impl TcpTransport {
             self.closed = true;
             let _ = self.stream.shutdown(Shutdown::Both);
             return Err(NetworkError::Io(error));
+        }
+        Ok(())
+    }
+
+    pub fn send_frame(&mut self, payload: &[u8]) -> Result<(), NetworkError> {
+        if self.closed {
+            return Err(NetworkError::Closed);
+        }
+        let framing = match (&self.stream, self.transport) {
+            (Stream::Obfuscated(_), _) => None,
+            (Stream::Plain(_), Transport::Intermediate) => Some(4usize),
+            (Stream::Plain(_), Transport::Abridged) if payload.len() / 4 < 127 => Some(1usize),
+            _ => None,
+        };
+        let Some(width) = framing else {
+            return self.send(payload, &[], false);
+        };
+        let mut header = [0u8; 4];
+        match width {
+            1 => header[0] = (payload.len() / 4) as u8,
+            _ => header[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes()),
+        }
+        let budget = self.budget.clone();
+        self.send_vectored(&header[..width], payload, &budget)
+    }
+
+    pub fn send_vectored(
+        &mut self,
+        header: &[u8],
+        payload: &[u8],
+        budget: &mtcore_types::MemoryBudget,
+    ) -> Result<(), NetworkError> {
+        if self.closed {
+            return Err(NetworkError::Closed);
+        }
+        let total = header.len().saturating_add(payload.len());
+        let mut reservation = budget.reservation();
+        reservation
+            .try_grow(total)
+            .map_err(|_| NetworkError::InvalidConfig)?;
+        let mut written_header = 0usize;
+        let mut written_payload = 0usize;
+        while written_header < header.len() || written_payload < payload.len() {
+            let slices = [
+                std::io::IoSlice::new(&header[written_header..]),
+                std::io::IoSlice::new(&payload[written_payload..]),
+            ];
+            match self.stream.write_vectored(&slices) {
+                Ok(0) => {
+                    self.closed = true;
+                    let _ = self.stream.shutdown(Shutdown::Both);
+                    return Err(NetworkError::EndOfStream);
+                }
+                Ok(count) => {
+                    let header_left = header.len() - written_header;
+                    if count <= header_left {
+                        written_header += count;
+                    } else {
+                        written_header = header.len();
+                        written_payload += count - header_left;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    self.closed = true;
+                    let _ = self.stream.shutdown(Shutdown::Both);
+                    return Err(NetworkError::Io(error));
+                }
+            }
         }
         Ok(())
     }

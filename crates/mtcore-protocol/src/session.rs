@@ -121,6 +121,7 @@ impl SessionState {
 
 #[derive(Debug)]
 pub struct Session {
+    buffer_pool: Option<std::sync::Arc<crate::pool::BufferPool>>,
     auth_key: Arc<AuthKey>,
     session_id: i64,
     sequence: MessageSequence,
@@ -204,6 +205,7 @@ impl Session {
             return Err(SessionError::InvalidConfiguration);
         }
         Ok(Self {
+            buffer_pool: None,
             auth_key,
             session_id,
             sequence: MessageSequence::default(),
@@ -714,17 +716,31 @@ impl Session {
         let mut dispatched = 0;
         for (index, chunk) in chunks.drain(..).enumerate() {
             let auth_key = Arc::clone(&self.auth_key);
+            let pool_ref = self.buffer_pool.clone();
             let channel = sender.clone();
             let submitted = pool.submit(Box::new(move || {
                 let mut plaintexts = Vec::with_capacity(chunk.len());
                 let mut failure = None;
                 for frame in &chunk {
-                    let mut plaintext = Vec::new();
-                    if let Err(error) = open_frame(&auth_key, frame, &mut plaintext) {
-                        failure = Some(error);
-                        break;
+                    match pool_ref.as_ref() {
+                        Some(buffer_pool) => {
+                            let mut buffer = buffer_pool.take();
+                            let plaintext = buffer.ensure_capacity(frame.len());
+                            if let Err(error) = open_frame(&auth_key, frame, plaintext) {
+                                failure = Some(error);
+                                break;
+                            }
+                            plaintexts.push(Planned::Pooled(buffer));
+                        }
+                        None => {
+                            let mut plaintext = Vec::new();
+                            if let Err(error) = open_frame(&auth_key, frame, &mut plaintext) {
+                                failure = Some(error);
+                                break;
+                            }
+                            plaintexts.push(Planned::Owned(plaintext));
+                        }
                     }
-                    plaintexts.push(plaintext);
                 }
                 let _ = channel.send((index, chunk, failure.map_or(Ok(plaintexts), Err)));
             }));
@@ -734,7 +750,7 @@ impl Session {
             dispatched += 1;
         }
         drop(sender);
-        let mut results: Vec<Option<Vec<Vec<u8>>>> = (0..dispatched).map(|_| None).collect();
+        let mut results: Vec<Option<Vec<Planned>>> = (0..dispatched).map(|_| None).collect();
         let mut failure = None;
         let mut recycled = Vec::new();
         for _ in 0..dispatched {
@@ -764,10 +780,21 @@ impl Session {
                 return Err(SessionError::Truncated);
             };
             for plaintext in plaintexts {
-                self.apply_owned(plaintext, incoming)?;
+                match plaintext {
+                    Planned::Pooled(buffer) => self.apply_pooled(&buffer, incoming)?,
+                    Planned::Owned(bytes) => self.apply_owned(bytes, incoming)?,
+                }
             }
         }
         Ok(recycled)
+    }
+
+    pub fn set_buffer_pool(&mut self, pool: std::sync::Arc<crate::pool::BufferPool>) {
+        self.buffer_pool = Some(pool);
+    }
+
+    pub fn buffer_pool(&self) -> Option<&std::sync::Arc<crate::pool::BufferPool>> {
+        self.buffer_pool.as_ref()
     }
 
     fn apply_plaintext(
@@ -788,6 +815,19 @@ impl Session {
         self.apply_shared(&buffer, incoming)
     }
 
+    fn apply_pooled(
+        &mut self,
+        buffer: &crate::pool::PooledBuffer,
+        incoming: &mut Vec<Incoming>,
+    ) -> Result<(), SessionError> {
+        let source = BodySource {
+            plaintext: buffer.as_slice(),
+            owner: BodyOwner::Pooled(buffer),
+        };
+        let plaintext = buffer.as_slice();
+        self.apply_source(&source, plaintext, incoming)
+    }
+
     fn apply_shared(
         &mut self,
         buffer: &std::sync::Arc<Vec<u8>>,
@@ -795,9 +835,17 @@ impl Session {
     ) -> Result<(), SessionError> {
         let source = BodySource {
             plaintext: buffer.as_slice(),
-            owner: buffer,
+            owner: BodyOwner::Shared(buffer),
         };
-        let plaintext = buffer.as_slice();
+        self.apply_source(&source, buffer.as_slice(), incoming)
+    }
+
+    fn apply_source(
+        &mut self,
+        source: &BodySource<'_>,
+        plaintext: &[u8],
+        incoming: &mut Vec<Incoming>,
+    ) -> Result<(), SessionError> {
         let mut reader = TlReader::new(plaintext, plaintext.len(), 1);
         let salt = reader.read_i64()?;
         let session_id = reader.read_i64()?;
@@ -839,7 +887,7 @@ impl Session {
         self.seen.push_back(msg_id);
         let previous_salt = self.salt.current();
         self.dispatch(
-            &source,
+            source,
             &plaintext[body_start..body_end],
             seq_no,
             msg_id,
@@ -884,7 +932,7 @@ impl Session {
                 );
                 let owned = BodySource {
                     plaintext: packed.as_slice(),
-                    owner: &packed,
+                    owner: BodyOwner::Shared(&packed),
                 };
                 self.dispatch(&owned, packed.as_slice(), seq_no, msg_id, incoming)
             }
@@ -1039,22 +1087,34 @@ impl Session {
     }
 }
 
-struct BodySource<'a> {
-    plaintext: &'a [u8],
-    owner: &'a std::sync::Arc<Vec<u8>>,
+enum Planned {
+    Owned(Vec<u8>),
+    Pooled(crate::pool::PooledBuffer),
 }
 
-impl<'a> BodySource<'a> {
+enum BodyOwner<'a> {
+    Shared(&'a std::sync::Arc<Vec<u8>>),
+    Pooled(&'a crate::pool::PooledBuffer),
+}
+
+struct BodySource<'a> {
+    plaintext: &'a [u8],
+    owner: BodyOwner<'a>,
+}
+
+impl BodySource<'_> {
     fn view(&self, slice: &[u8]) -> crate::message::Body {
         let base = self.plaintext.as_ptr() as usize;
         let start = slice.as_ptr() as usize;
         if start >= base && start + slice.len() <= base + self.plaintext.len() {
             let offset = start - base;
-            crate::message::Body::new(
-                std::sync::Arc::clone(self.owner),
-                offset,
-                offset + slice.len(),
-            )
+            let end = offset + slice.len();
+            match self.owner {
+                BodyOwner::Shared(buffer) => {
+                    crate::message::Body::new(std::sync::Arc::clone(buffer), offset, end)
+                }
+                BodyOwner::Pooled(buffer) => crate::message::Body::pooled(buffer, offset, end),
+            }
         } else {
             crate::message::Body::from_vec(slice.to_vec())
         }

@@ -136,3 +136,25 @@ the plaintext the frame is decrypted into and one for the message vector), at
 This is the largest saving available per unit of work: the cost of a body grew
 with the number of messages inside a frame, and Telegram packs many messages
 into one container under load.
+
+### Buffer pool and the send path
+
+Plaintext buffers are taken from a `BufferPool` and returned when the last body
+view that refers to them is dropped, so a steady stream of frames stops
+allocating for its plaintext. Pooled decoding of 64 frames of 4 KiB, including
+the clone of the frames the harness makes for each iteration:
+
+| | allocs/op | bytes/op |
+| --- | ---: | ---: |
+| fresh plaintext per frame | 232 | 546 KiB |
+| plaintext from the pool | **164** | **280 KiB** |
+
+Over the measurement the pool handed out 704 buffers and had to create 64, which
+is exactly one per worker-sized chunk on the first pass.
+
+`TcpTransport::send_frame` writes the abridged and intermediate length prefix and
+the sealed payload with `write_vectored`, looping over partial writes, so the
+payload is no longer copied into the framing buffer. The padded and full
+transports keep the copying path because their framing has to add padding and a
+CRC, and the obfuscated stream concatenates its slices because its keystream is
+position dependent.

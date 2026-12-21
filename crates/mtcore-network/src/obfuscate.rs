@@ -1,5 +1,5 @@
 use mtcore_crypto::{AesCtr, CryptoError, RandomSource};
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -135,6 +135,17 @@ impl ObfuscatedStream {
         let read = self.stream.read(buffer)?;
         self.inbound.apply(&mut buffer[..read]);
         Ok(read)
+    }
+
+    pub fn write_vectored(&mut self, slices: &[IoSlice<'_>]) -> io::Result<usize> {
+        let total: usize = slices.iter().map(|slice| slice.len()).sum();
+        let mut joined = Vec::with_capacity(total);
+        for slice in slices {
+            joined.extend_from_slice(slice);
+        }
+        self.outbound.apply(&mut joined);
+        self.stream.write_all(&joined)?;
+        Ok(total)
     }
 
     pub fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
