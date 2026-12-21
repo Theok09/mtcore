@@ -1317,6 +1317,97 @@ fn a_late_duplicate_answer_never_leaks_into_the_next_request() {
     handle.join().expect("server");
 }
 
+fn percentile(sorted: &[Duration], fraction: f64) -> Duration {
+    if sorted.is_empty() {
+        return Duration::ZERO;
+    }
+    let index = ((sorted.len() as f64 - 1.0) * fraction).round() as usize;
+    sorted[index.min(sorted.len() - 1)]
+}
+
+fn resident_kib() -> u64 {
+    std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok())
+        .unwrap_or(0)
+}
+
+#[test]
+fn sustained_traffic_reports_latency_and_memory() {
+    let total = 240usize;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut server = mock_server(stream, 0x40, 11).handshake();
+        let mut answered = 0usize;
+        while answered < total {
+            let Some(messages) = server.expect_requests_ok() else {
+                break;
+            };
+            for message in messages {
+                let query = message.body.len() >= 4 && message.body[1..3] == [0xee, 0x01];
+                server.send_encrypted(&rpc_result(message.msg_id, &[8, 1, 2, 3]), true);
+                if query {
+                    answered += 1;
+                }
+            }
+        }
+        answered
+    });
+    let client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(5), 3)).expect("connect");
+    let engine = ConcurrentClient::start(client, 32).expect("engine");
+    let rss_before = resident_kib();
+    let started = std::time::Instant::now();
+    let mut latencies = Vec::with_capacity(total);
+    let mut pending = Vec::new();
+    for index in 0..total {
+        let submitted = std::time::Instant::now();
+        pending.push((
+            submitted,
+            engine
+                .submit(
+                    vec![index as u8, 0xee, 0x01, 0x00],
+                    true,
+                    Duration::from_secs(5),
+                )
+                .expect("submit"),
+        ));
+        if pending.len() == 32 {
+            for (at, entry) in pending.drain(..) {
+                assert_eq!(entry.wait().expect("body"), vec![8, 1, 2, 3]);
+                latencies.push(at.elapsed());
+            }
+        }
+    }
+    for (at, entry) in pending.drain(..) {
+        assert_eq!(entry.wait().expect("body"), vec![8, 1, 2, 3]);
+        latencies.push(at.elapsed());
+    }
+    let elapsed = started.elapsed();
+    latencies.sort();
+    let rss_after = resident_kib();
+    println!(
+        "stress: {} requests in {:?} ({:.0} req/s) p50 {:?} p95 {:?} p99 {:?} p999 {:?} rss {} -> {} KiB",
+        total,
+        elapsed,
+        total as f64 / elapsed.as_secs_f64(),
+        percentile(&latencies, 0.50),
+        percentile(&latencies, 0.95),
+        percentile(&latencies, 0.99),
+        percentile(&latencies, 0.999),
+        rss_before,
+        rss_after
+    );
+    assert_eq!(latencies.len(), total);
+    assert!(engine.in_flight() == 0);
+    drop(engine);
+    assert_eq!(handle.join().expect("server"), total);
+}
+
 #[test]
 fn a_dropped_request_is_resent_under_a_new_id_after_the_state_check() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");

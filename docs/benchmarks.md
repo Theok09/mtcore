@@ -190,3 +190,23 @@ frames of 4 KiB on eight workers:
 Zeroing costs roughly 4-10%, which is the price of not leaving decrypted messages
 in freed memory. Scrubbing is the default; `BufferPool::without_scrub` exists for
 callers who measure that they cannot afford it.
+
+### Sustained traffic through the real client
+
+`cargo test -p mtcore-client --test client sustained_traffic -- --nocapture` runs
+240 requests through `MtProtoClient` and the concurrent engine against a loopback
+server, with 32 requests in flight, and reports the percentiles and the resident
+set of the test process. Three runs:
+
+| run | throughput | p50 | p95 | p99 | p999 | RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 43,389 req/s | 474 us | 704 us | 740 us | 758 us | 3.9 -> 4.3 MiB |
+| 2 | 41,253 req/s | 482 us | 848 us | 977 us | 1.00 ms | 3.9 -> 4.3 MiB |
+| 3 | 42,908 req/s | 479 us | 713 us | 755 us | 781 us | 3.8 -> 4.3 MiB |
+
+The latency is dominated by the loopback server responding a whole frame at a
+time, so these numbers bound this implementation's own overhead rather than a
+real round trip. Memory grows by about 470 KiB while 32 requests are in flight and
+does not grow with the number of requests, which is what the byte budget and the
+buffer pool are for. This is a smoke measurement, not the sustained stress run the
+release blockers still ask for.
