@@ -68,4 +68,6 @@ The live row also produced a defect worth naming: `wrap_query` wrote `initConnec
 
 ## When this gate is closed
 
-The rows still open close as follows: unacknowledged resend arrives with `msgs_state_req`/`resend_req` and a loopback test that loses one response; update application arrives with a local state machine that compares `pts` against `DifferenceSummary`; the TDLib comparison needs a container image with TDLib built and a small harness that speaks the same layer. Idle CPU, connection recovery and an allocation counter each need a dedicated harness rather than a benchmark loop.
+The rows still open are written up individually, with design, ordered steps and acceptance tests, in [open work after gate 03](remaining-work.md). Five of them need something this repository cannot supply on its own: a test phone number for authentication, temporary-key binding, RPC recovery and DC migration, and a TDLib build for the comparison. The zero-copy decode is design work that can start immediately.
+
+What has been exercised against Telegram, and what has not, is recorded in the Gate 03 table above. Nothing in this document claims live behaviour beyond the probes named there.
