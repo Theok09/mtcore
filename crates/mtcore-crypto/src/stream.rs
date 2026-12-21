@@ -81,3 +81,42 @@ mod tests {
         assert!(bytes.iter().any(|byte| *byte != 0));
     }
 }
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn two_system_streams_are_independent() {
+        let mut first = SeededRandom::from_system().expect("first");
+        let mut second = SeededRandom::from_system().expect("second");
+        let mut a = [0u8; 48];
+        let mut b = [0u8; 48];
+        first.fill(&mut a).expect("fill");
+        second.fill(&mut b).expect("fill");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn padding_blocks_never_repeat_within_a_stream() {
+        let mut stream = SeededRandom::from_seed([0x5au8; 32]);
+        let mut seen = HashSet::new();
+        for _ in 0..4_096 {
+            let mut block = [0u8; 16];
+            stream.fill(&mut block).expect("fill");
+            assert!(seen.insert(block), "block repeated");
+        }
+    }
+
+    #[test]
+    fn a_stream_key_is_not_derived_from_the_seed_shape_alone() {
+        let mut first = SeededRandom::from_material([1u8; 32], [0u8; 16]);
+        let mut second = SeededRandom::from_material([1u8; 32], [1u8; 16]);
+        let mut a = [0u8; 16];
+        let mut b = [0u8; 16];
+        first.fill(&mut a).expect("fill");
+        second.fill(&mut b).expect("fill");
+        assert_ne!(a, b);
+    }
+}

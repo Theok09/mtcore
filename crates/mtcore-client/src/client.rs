@@ -139,6 +139,8 @@ pub struct MtProtoClient {
     max_flood_wait: Duration,
     dc: i32,
     closed: bool,
+    frame: Vec<u8>,
+    incoming: Vec<Incoming>,
 }
 
 fn unix_time() -> i64 {
@@ -182,6 +184,8 @@ impl MtProtoClient {
                     max_flood_wait: config.max_flood_wait,
                     dc: resume.dc,
                     closed: false,
+                    frame: Vec::new(),
+                    incoming: Vec::new(),
                 });
             }
             match begin_and_accept(&mut engine, &mut transport, mode, clock, &mut random) {
@@ -216,6 +220,8 @@ impl MtProtoClient {
                 max_flood_wait: config.max_flood_wait,
                 dc: config.dc,
                 closed: false,
+                frame: Vec::new(),
+                incoming: Vec::new(),
             });
         }
     }
@@ -574,9 +580,11 @@ impl MtProtoClient {
             }
             if wait_only {
                 wait_only = false;
-                let incoming = match self.read_incoming() {
-                    Ok(items) => items,
+                let mut incoming = self.take_incoming();
+                match self.read_incoming_into(&mut incoming) {
+                    Ok(()) => {}
                     Err(ClientError::Timeout) => {
+                        self.restore_incoming(incoming);
                         if !scheduler.can_retry() {
                             return Err(ClientError::RetriesExhausted);
                         }
@@ -584,8 +592,8 @@ impl MtProtoClient {
                         continue;
                     }
                     Err(error) => return Err(error),
-                };
-                for item in incoming {
+                }
+                for item in incoming.drain(..) {
                     match item {
                         Incoming::RpcResult {
                             request_id: id,
@@ -594,38 +602,43 @@ impl MtProtoClient {
                         other => self.dispatch_service(other)?,
                     }
                 }
+                self.restore_incoming(incoming);
                 continue;
             }
-            let payload = if reuse_id {
-                match self.engine.resend(request_id, &mut self.random)? {
-                    Some(payload) => payload,
-                    None => {
-                        let shifted = self.now_with_shift(scheduler.clock_shift());
-                        let (payload, id) = self.encode_body(
-                            &mut owned,
-                            borrowed,
-                            request_id,
-                            content_related,
-                            shifted,
-                        )?;
-                        request_id = id;
-                        payload
-                    }
-                }
+            let shifted = self.now_with_shift(scheduler.clock_shift());
+            let reused = if reuse_id {
+                self.engine.resend(request_id, &mut self.random)?
             } else {
-                let shifted = self.now_with_shift(scheduler.clock_shift());
-                let (payload, id) =
-                    self.encode_body(&mut owned, borrowed, request_id, content_related, shifted)?;
-                request_id = id;
-                payload
+                None
             };
+            match reused {
+                Some(payload) => {
+                    self.transport.send(&payload, &[], false)?;
+                }
+                None => {
+                    let id = self.encode_body(
+                        &mut owned,
+                        borrowed,
+                        request_id,
+                        content_related,
+                        shifted,
+                    )?;
+                    request_id = id;
+                    let frame = std::mem::take(&mut self.frame);
+                    let outcome = self.transport.send(&frame, &[], false);
+                    self.frame = frame;
+                    outcome?;
+                }
+            }
             reuse_id = false;
-            self.transport.send(&payload, &[], false)?;
             let mut resend = false;
             loop {
-                let incoming = match self.read_incoming() {
-                    Ok(items) => items,
+                let mut incoming = self.take_incoming();
+                let read = self.read_incoming_into(&mut incoming);
+                let incoming = match read {
+                    Ok(()) => incoming,
                     Err(ClientError::Timeout) => {
+                        self.restore_incoming(incoming);
                         self.engine.expire(request_id);
                         let status = self
                             .query_message_state(&[request_id])
@@ -729,6 +742,52 @@ impl MtProtoClient {
             .map_err(ClientError::Network)
     }
 
+    pub(crate) fn read_frame_into(
+        &mut self,
+        out: &mut Vec<Incoming>,
+    ) -> Result<Option<()>, ClientError> {
+        out.clear();
+        let at = unix_time().saturating_add(self.clock_offset);
+        let mut decoded = false;
+        let mut failure: Option<ClientError> = None;
+        loop {
+            while self.transport.process_next(|item| {
+                if let Item::Frame(data) = item {
+                    if !decoded && failure.is_none() {
+                        match self.engine.decode_into(data, out, at) {
+                            Ok(()) => decoded = !out.is_empty(),
+                            Err(error) => failure = Some(ClientError::Engine(error)),
+                        }
+                    }
+                }
+            })? {
+                if decoded || failure.is_some() {
+                    break;
+                }
+            }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            if decoded {
+                return Ok(Some(()));
+            }
+            match self.transport.read_more() {
+                Ok(_) => {}
+                Err(NetworkError::Io(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(ClientError::Network(error)),
+            }
+        }
+    }
+
     pub(crate) fn read_frame(&mut self) -> Result<Option<Vec<Incoming>>, ClientError> {
         let at = unix_time().saturating_add(self.clock_offset);
         let mut decoded: Option<Vec<Incoming>> = None;
@@ -803,17 +862,32 @@ impl MtProtoClient {
         previous: i64,
         content_related: bool,
         shifted: i64,
-    ) -> Result<(Vec<u8>, i64), ClientError> {
-        let body = match owned.take() {
-            Some(body) => body,
-            None => match borrowed {
-                Some(body) => body.to_vec(),
-                None => self.engine.body_of(previous).unwrap_or_default(),
-            },
+    ) -> Result<i64, ClientError> {
+        let mut frame = std::mem::take(&mut self.frame);
+        let outcome = match owned.take() {
+            Some(body) => self.engine.seal_into(
+                &mut frame,
+                &body,
+                content_related,
+                shifted,
+                &mut self.random,
+            ),
+            None => {
+                let body = match borrowed {
+                    Some(body) => body.to_vec(),
+                    None => self.engine.body_of(previous).unwrap_or_default(),
+                };
+                self.engine.seal_into(
+                    &mut frame,
+                    &body,
+                    content_related,
+                    shifted,
+                    &mut self.random,
+                )
+            }
         };
-        self.engine
-            .encode_owned(body, content_related, shifted, &mut self.random)
-            .map_err(ClientError::Engine)
+        self.frame = frame;
+        outcome.map_err(ClientError::Engine)
     }
 
     fn now_with_shift(&self, shift: i64) -> i64 {
@@ -855,6 +929,28 @@ impl MtProtoClient {
         )?;
         self.transport.send(&payload, &[], false)?;
         Ok(())
+    }
+
+    fn read_incoming_into(&mut self, out: &mut Vec<Incoming>) -> Result<(), ClientError> {
+        let mut buffer = std::mem::take(&mut self.incoming);
+        let outcome = self.read_frame_into(&mut buffer);
+        self.incoming = buffer;
+        match outcome? {
+            Some(()) => {
+                out.append(&mut self.incoming);
+                Ok(())
+            }
+            None => Err(ClientError::Timeout),
+        }
+    }
+
+    fn take_incoming(&mut self) -> Vec<Incoming> {
+        std::mem::take(&mut self.incoming)
+    }
+
+    fn restore_incoming(&mut self, mut buffer: Vec<Incoming>) {
+        buffer.clear();
+        self.incoming = buffer;
     }
 
     fn read_incoming(&mut self) -> Result<Vec<Incoming>, ClientError> {

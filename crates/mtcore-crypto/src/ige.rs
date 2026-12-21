@@ -56,6 +56,53 @@ impl IgeCipher {
     }
 }
 
+pub struct IgeDecipher {
+    cipher: Aes256Dec,
+}
+
+impl IgeDecipher {
+    pub fn new(key: &[u8; 32]) -> Self {
+        Self {
+            cipher: decrypt_cipher(key),
+        }
+    }
+
+    pub fn decrypt_into(
+        &self,
+        iv: &[u8; 32],
+        source: &[u8],
+        destination: &mut [u8],
+    ) -> Result<(), CryptoError> {
+        if source.is_empty() || source.len() % 16 != 0 || destination.len() != source.len() {
+            return Err(CryptoError::InvalidLength);
+        }
+        let (mut previous_cipher_low, mut previous_cipher_high) = words(&iv[..16]);
+        let (mut previous_plain_low, mut previous_plain_high) = words(&iv[16..]);
+        for (input, output) in source
+            .chunks_exact(16)
+            .zip(destination.chunks_exact_mut(16))
+        {
+            let (cipher_low, cipher_high) = words(input);
+            let mut block = aes::Block::default();
+            write_words(
+                &mut block,
+                cipher_low ^ previous_plain_low,
+                cipher_high ^ previous_plain_high,
+            );
+            self.cipher.decrypt_block(&mut block);
+            let (plain_low, plain_high) = words(&block);
+            let out_low = plain_low ^ previous_cipher_low;
+            let out_high = plain_high ^ previous_cipher_high;
+            write_words(output, out_low, out_high);
+            previous_cipher_low = cipher_low;
+            previous_cipher_high = cipher_high;
+            previous_plain_low = out_low;
+            previous_plain_high = out_high;
+        }
+        Ok(())
+    }
+}
+
 pub fn ige_encrypt(key: &[u8; 32], iv: &[u8; 32], data: &mut [u8]) -> Result<(), CryptoError> {
     if data.is_empty() || data.len() % 16 != 0 {
         return Err(CryptoError::InvalidLength);
@@ -163,5 +210,27 @@ mod tests {
         for index in 0..16 {
             assert_eq!(data[index], expected[index] ^ iv[16 + index]);
         }
+    }
+}
+
+#[cfg(test)]
+mod into_tests {
+    use super::*;
+
+    #[test]
+    fn decrypting_into_a_destination_matches_the_in_place_path() {
+        let key = [0x2bu8; 32];
+        let iv: [u8; 32] = core::array::from_fn(|index| index as u8);
+        let plaintext: [u8; 160] = core::array::from_fn(|index| (index as u8).wrapping_mul(7));
+        let mut in_place = plaintext;
+        ige_encrypt(&key, &iv, &mut in_place).expect("encrypt");
+        let mut copy = in_place;
+        ige_decrypt(&key, &iv, &mut copy).expect("decrypt");
+        assert_eq!(copy, plaintext);
+        let mut destination = [0u8; 160];
+        IgeDecipher::new(&key)
+            .decrypt_into(&iv, &in_place, &mut destination)
+            .expect("decrypt into");
+        assert_eq!(destination, plaintext);
     }
 }

@@ -14,7 +14,7 @@ use crate::{
     AUTH_KEY_ID_BYTES, MAX_CONTAINER_MESSAGES, MAX_PADDING_BYTES, MESSAGE_KEY_BYTES,
     MIN_PADDING_BYTES,
 };
-use mtcore_crypto::{CryptoError, RandomSource, ige_decrypt, ige_encrypt, sha256, sha256_pair};
+use mtcore_crypto::{CryptoError, IgeDecipher, RandomSource, ige_encrypt, sha256, sha256_pair};
 use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -128,6 +128,7 @@ pub struct Session {
     outbox: VecDeque<Outgoing>,
     future_salts: Vec<FutureSalt>,
     scratch: Vec<u8>,
+    outbox_limit: usize,
     time_hint: i64,
     seen: VecDeque<i64>,
     decompressed_limit: usize,
@@ -209,6 +210,7 @@ impl Session {
             outbox: VecDeque::new(),
             future_salts: Vec::new(),
             scratch: Vec::new(),
+            outbox_limit: OUTBOX_LIMIT,
             time_hint: 0,
             seen: VecDeque::new(),
             decompressed_limit: DEFAULT_DECOMPRESSED_LIMIT,
@@ -432,7 +434,10 @@ impl Session {
     }
 
     fn remember(&mut self, msg_id: i64, seq_no: i32, body: &[u8]) {
-        while self.outbox.len() >= OUTBOX_LIMIT {
+        if self.outbox_limit == 0 {
+            return;
+        }
+        while self.outbox.len() >= self.outbox_limit {
             self.outbox.pop_front();
         }
         self.outbox.push_back(Outgoing {
@@ -443,7 +448,10 @@ impl Session {
     }
 
     fn remember_owned(&mut self, msg_id: i64, seq_no: i32, body: Vec<u8>) {
-        while self.outbox.len() >= OUTBOX_LIMIT {
+        if self.outbox_limit == 0 {
+            return;
+        }
+        while self.outbox.len() >= self.outbox_limit {
             self.outbox.pop_front();
         }
         self.outbox.push_back(Outgoing {
@@ -480,6 +488,13 @@ impl Session {
         self.outbox.len()
     }
 
+    pub fn set_outbox_limit(&mut self, limit: usize) {
+        self.outbox_limit = limit.min(OUTBOX_LIMIT);
+        while self.outbox.len() > self.outbox_limit {
+            self.outbox.pop_front();
+        }
+    }
+
     fn seal(
         &mut self,
         msg_id: i64,
@@ -487,7 +502,8 @@ impl Session {
         body: &[u8],
         random: &mut dyn RandomSource,
     ) -> Result<Vec<u8>, SessionError> {
-        let payload = self.build_payload(msg_id, seq_no, body, random)?;
+        let mut payload = Vec::new();
+        self.build_payload(&mut payload, msg_id, seq_no, body, random)?;
         self.remember(msg_id, seq_no, body);
         Ok(payload)
     }
@@ -499,42 +515,94 @@ impl Session {
         body: Vec<u8>,
         random: &mut dyn RandomSource,
     ) -> Result<Vec<u8>, SessionError> {
-        let payload = self.build_payload(msg_id, seq_no, &body, random)?;
+        let mut payload = Vec::new();
+        self.build_payload(&mut payload, msg_id, seq_no, &body, random)?;
         self.remember_owned(msg_id, seq_no, body);
         Ok(payload)
     }
 
     fn build_payload(
         &mut self,
+        output: &mut Vec<u8>,
         msg_id: i64,
         seq_no: i32,
         body: &[u8],
         random: &mut dyn RandomSource,
-    ) -> Result<Vec<u8>, SessionError> {
+    ) -> Result<(), SessionError> {
         let base = 8 + 8 + 8 + 4 + 4 + body.len();
         let padding = padding_length(base, random)?;
         let header = AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES;
-        let mut payload = Vec::with_capacity(header + base + padding);
-        payload.resize(header, 0);
-        payload.extend_from_slice(&self.salt.current().to_le_bytes());
-        payload.extend_from_slice(&self.session_id.to_le_bytes());
-        payload.extend_from_slice(&msg_id.to_le_bytes());
-        payload.extend_from_slice(&seq_no.to_le_bytes());
-        payload.extend_from_slice(&(body.len() as i32).to_le_bytes());
-        payload.extend_from_slice(body);
-        let padding_start = payload.len();
-        payload.resize(padding_start + padding, 0);
-        random.fill(&mut payload[padding_start..])?;
-        let digest = sha256_pair(&self.auth_key.as_bytes()[88..120], &payload[header..]);
+        output.clear();
+        output.reserve(header + base + padding);
+        output.resize(header, 0);
+        output.extend_from_slice(&self.salt.current().to_le_bytes());
+        output.extend_from_slice(&self.session_id.to_le_bytes());
+        output.extend_from_slice(&msg_id.to_le_bytes());
+        output.extend_from_slice(&seq_no.to_le_bytes());
+        output.extend_from_slice(&(body.len() as i32).to_le_bytes());
+        output.extend_from_slice(body);
+        let padding_start = output.len();
+        output.resize(padding_start + padding, 0);
+        random.fill(&mut output[padding_start..])?;
+        let digest = sha256_pair(&self.auth_key.as_bytes()[88..120], &output[header..]);
         let msg_key: [u8; MESSAGE_KEY_BYTES] = digest[8..24].try_into().unwrap_or_default();
         let (aes_key, aes_iv) = message_keys(&self.auth_key, &msg_key, 0);
-        ige_encrypt(&aes_key, &aes_iv, &mut payload[header..])?;
-        payload[..AUTH_KEY_ID_BYTES].copy_from_slice(&self.auth_key.id().to_le_bytes());
-        payload[AUTH_KEY_ID_BYTES..header].copy_from_slice(&msg_key);
-        Ok(payload)
+        ige_encrypt(&aes_key, &aes_iv, &mut output[header..])?;
+        output[..AUTH_KEY_ID_BYTES].copy_from_slice(&self.auth_key.id().to_le_bytes());
+        output[AUTH_KEY_ID_BYTES..header].copy_from_slice(&msg_key);
+        Ok(())
+    }
+
+    pub fn seal_into(
+        &mut self,
+        output: &mut Vec<u8>,
+        body: &[u8],
+        content_related: bool,
+        unix_time: i64,
+        random: &mut dyn RandomSource,
+    ) -> Result<i64, SessionError> {
+        let ack = self.ack_entry(unix_time)?;
+        let request_id = self.next_message_id(unix_time);
+        let request_seq_no = self.sequence_number(content_related);
+        match ack {
+            None => {
+                self.build_payload(output, request_id, request_seq_no, body, random)?;
+            }
+            Some(ack) => {
+                let request = Entry {
+                    msg_id: request_id,
+                    seq_no: request_seq_no,
+                    body: body.to_vec(),
+                };
+                let entries = self.encode_entries_buffer(vec![ack, request], random)?;
+                output.clear();
+                output.extend_from_slice(&entries);
+            }
+        }
+        self.remember(request_id, request_seq_no, body);
+        Ok(request_id)
+    }
+
+    fn encode_entries_buffer(
+        &mut self,
+        entries: Vec<Entry>,
+        random: &mut dyn RandomSource,
+    ) -> Result<Vec<u8>, SessionError> {
+        self.encode_entries(entries, random)
     }
 
     pub fn decode(&mut self, payload: &[u8]) -> Result<Vec<Incoming>, SessionError> {
+        let mut incoming = Vec::new();
+        self.decode_into(payload, &mut incoming)?;
+        Ok(incoming)
+    }
+
+    pub fn decode_into(
+        &mut self,
+        payload: &[u8],
+        incoming: &mut Vec<Incoming>,
+    ) -> Result<(), SessionError> {
+        incoming.clear();
         if payload.len() < AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES + 32 {
             return Err(SessionError::Truncated);
         }
@@ -554,19 +622,30 @@ impl Session {
         }
         let mut plaintext = std::mem::take(&mut self.scratch);
         plaintext.clear();
-        plaintext.extend_from_slice(ciphertext);
-        let outcome = self.decode_plaintext(&mut plaintext, &msg_key);
+        plaintext.resize(ciphertext.len(), 0);
+        let outcome = self.decrypt_and_dispatch(&mut plaintext, ciphertext, &msg_key, incoming);
         self.scratch = plaintext;
         outcome
+    }
+
+    fn decrypt_and_dispatch(
+        &mut self,
+        plaintext: &mut [u8],
+        ciphertext: &[u8],
+        msg_key: &[u8; MESSAGE_KEY_BYTES],
+        incoming: &mut Vec<Incoming>,
+    ) -> Result<(), SessionError> {
+        let (aes_key, aes_iv) = message_keys(&self.auth_key, msg_key, SERVER_TO_CLIENT_OFFSET);
+        IgeDecipher::new(&aes_key).decrypt_into(&aes_iv, ciphertext, plaintext)?;
+        self.decode_plaintext(plaintext, msg_key, incoming)
     }
 
     fn decode_plaintext(
         &mut self,
         plaintext: &mut [u8],
         msg_key: &[u8; MESSAGE_KEY_BYTES],
-    ) -> Result<Vec<Incoming>, SessionError> {
-        let (aes_key, aes_iv) = message_keys(&self.auth_key, msg_key, SERVER_TO_CLIENT_OFFSET);
-        ige_decrypt(&aes_key, &aes_iv, plaintext)?;
+        incoming: &mut Vec<Incoming>,
+    ) -> Result<(), SessionError> {
         let digest = sha256_pair(
             &self.auth_key.as_bytes()[88 + SERVER_TO_CLIENT_OFFSET..120 + SERVER_TO_CLIENT_OFFSET],
             plaintext,
@@ -604,7 +683,7 @@ impl Session {
             return Err(SessionError::InvalidMessageId);
         }
         if self.seen.iter().any(|seen| *seen == msg_id) {
-            return Ok(Vec::new());
+            return Ok(());
         }
         if msg_id > self.last_server_msg_id {
             self.last_server_msg_id = msg_id;
@@ -614,20 +693,14 @@ impl Session {
         }
         self.seen.push_back(msg_id);
         let previous_salt = self.salt.current();
-        let mut incoming = Vec::new();
-        self.dispatch(
-            &plaintext[body_start..body_end],
-            seq_no,
-            msg_id,
-            &mut incoming,
-        )?;
+        self.dispatch(&plaintext[body_start..body_end], seq_no, msg_id, incoming)?;
         if seq_no & 1 == 1 {
             self.acknowledge(msg_id);
         }
         if salt != previous_salt {
             self.salt.adopt(salt);
         }
-        Ok(incoming)
+        Ok(())
     }
 
     fn dispatch(

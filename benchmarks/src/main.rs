@@ -423,6 +423,33 @@ fn main() {
             .expect("encode");
         std::hint::black_box(sealed);
     });
+    let mut seal_buffer = Vec::new();
+    let mut scratch_session = Session::new(auth_key.clone(), 7, 11).expect("session");
+    measure_allocations("session seal into buffer", 2_000, || {
+        let id = scratch_session
+            .seal_into(&mut seal_buffer, &body, true, 1_783_000_000, &mut random)
+            .expect("seal");
+        std::hint::black_box((id, seal_buffer.len()));
+    });
+    let mut open_buffer = Vec::new();
+    let mut open_session_into = Session::new(auth_key.clone(), 7, 11).expect("session");
+    let mut into_index = 0usize;
+    let mut bare_session = Session::new(auth_key.clone(), 7, 11).expect("session");
+    bare_session.set_outbox_limit(0);
+    let mut bare_buffer = Vec::new();
+    measure_allocations("session seal into buffer (no outbox)", 2_000, || {
+        let id = bare_session
+            .seal_into(&mut bare_buffer, &body, true, 1_783_000_000, &mut random)
+            .expect("seal");
+        std::hint::black_box((id, bare_buffer.len()));
+    });
+    measure_allocations("session open into buffer", 2_000, || {
+        into_index = (into_index + 1) % payloads.len();
+        open_session_into
+            .decode_into(&payloads[into_index], &mut open_buffer)
+            .expect("open");
+        std::hint::black_box(open_buffer.len());
+    });
     measure_allocations("schema decode allocations", 2_000, || {
         std::hint::black_box(schema.decode(&dc_options).expect("decode"));
     });

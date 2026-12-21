@@ -37,3 +37,15 @@ Persistence and login add their own surfaces:
 - The obfuscated transport masks traffic against naive inspection only. It is not encryption on its own, its convention is unverified against a live server, and it must not be described as defeating DPI.
 
 Do not use this workspace to protect sensitive production traffic.
+
+## Padding stream (audited after the AES-CTR change)
+
+Message padding is drawn from a per-connection keystream rather than from the system source on every message. The properties below are what the implementation guarantees and what the tests check.
+
+- **Key separation.** The padding keystream is keyed from 48 bytes taken directly from `SystemRandom` at connection setup (32-byte AES key, 16-byte IV). It is not derived from the authorization key, the message key or the session id, so keystream compromise does not touch message confidentiality and a padding byte never reveals anything about the message key.
+- **Counter uniqueness.** The counter starts at the random 128-bit IV and increments once per 16-byte block. Two connections collide only if their IVs collide, which is a 2^-128 event; within one connection no block repeats, and `padding_blocks_never_repeat_within_a_stream` checks the first 4096 blocks for repeats.
+- **Overflow.** The counter is 128 bits wide and increments for every block, so a connection would have to move 2^128 blocks (about 5 * 10^38 bytes) before wrapping. No rekey is required and none is performed; the binding constraint is the connection lifetime, not the counter.
+- **Reconnect behaviour.** `MtProtoClient::connect` builds a fresh `SeededRandom::from_system()` on every connection, including one resumed from a stored session, so a reconnect never continues a previous keystream. The session blob does not store the stream state, which makes continuation impossible by construction.
+- **Secure seeding.** Seeding goes through `getrandom` inside `SystemRandom`. `SeededRandom::from_seed` exists for tests, the simulator and benchmarks only; no production path constructs it from a constant.
+- **What the padding is used for.** The stream fills the padding bytes, the one-byte padding length choice and the random `random:int128` of a temporary-key binding. It is not used for message keys, session ids or salts.
+- **What it is not.** The stream is not a general-purpose RNG and is not exposed to callers. `auth.bindTempAuthKey` and the session blob keep using the system source, because their output outlives a process.

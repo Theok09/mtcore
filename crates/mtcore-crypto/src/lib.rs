@@ -14,7 +14,7 @@ mod stream;
 pub use ctr::AesCtr;
 pub use hash::{sha1, sha256, sha256_pair, sha512};
 pub use hmac::{hmac_sha256, hmac_sha512, pbkdf2_sha512};
-pub use ige::{IgeCipher, ige_decrypt, ige_encrypt};
+pub use ige::{IgeCipher, IgeDecipher, ige_decrypt, ige_encrypt};
 pub use key::RsaPublicKey;
 pub use numbers::{factorize, generator_is_quadratic_residue, is_prime, is_safe_prime, modpow};
 pub use random::{RandomSource, SystemRandom};

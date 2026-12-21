@@ -252,6 +252,30 @@ impl Engine {
             .and_then(|session| session.body_of(msg_id))
     }
 
+    pub fn seal_into(
+        &mut self,
+        output: &mut Vec<u8>,
+        body: &[u8],
+        content_related: bool,
+        at: i64,
+        random: &mut dyn RandomSource,
+    ) -> Result<i64, EngineError> {
+        let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
+        Ok(session.seal_into(output, body, content_related, at, random)?)
+    }
+
+    pub fn decode_into(
+        &mut self,
+        payload: &[u8],
+        incoming: &mut Vec<Incoming>,
+        at: i64,
+    ) -> Result<(), EngineError> {
+        let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
+        session.set_time_hint(at);
+        session.decode_into(payload, incoming)?;
+        Ok(())
+    }
+
     pub fn encode_owned(
         &mut self,
         body: Vec<u8>,
