@@ -296,7 +296,7 @@ impl MtProtoClient {
     }
 
     pub fn invoke(&mut self, body: &[u8]) -> Result<Vec<u8>, ClientError> {
-        self.round_trip(body, true)
+        self.round_trip(None, true, Some(body))
     }
 
     pub fn request_update_state(&mut self) -> Result<UpdateState, ClientError> {
@@ -511,14 +511,14 @@ impl MtProtoClient {
         init: &InitConnection<'_>,
     ) -> Result<Vec<u8>, ClientError> {
         let body = wrap_query(init, query)?;
-        self.round_trip(&body, true)
+        self.round_trip(Some(body), true, None)
     }
 
     pub fn ping(&mut self, ping_id: i64) -> Result<i64, ClientError> {
         let mut request = Vec::with_capacity(12);
         request.extend_from_slice(&PING.to_le_bytes());
         request.extend_from_slice(&ping_id.to_le_bytes());
-        let response = self.round_trip(&request, false)?;
+        let response = self.round_trip(Some(request), false, None)?;
         if response.len() != 8 {
             return Err(ClientError::Unsupported);
         }
@@ -552,7 +552,12 @@ impl MtProtoClient {
         }
     }
 
-    fn round_trip(&mut self, body: &[u8], content_related: bool) -> Result<Vec<u8>, ClientError> {
+    fn round_trip(
+        &mut self,
+        mut owned: Option<Vec<u8>>,
+        content_related: bool,
+        borrowed: Option<&[u8]>,
+    ) -> Result<Vec<u8>, ClientError> {
         if self.closed {
             return Err(ClientError::Closed);
         }
@@ -596,9 +601,13 @@ impl MtProtoClient {
                     Some(payload) => payload,
                     None => {
                         let shifted = self.now_with_shift(scheduler.clock_shift());
-                        let (payload, id) =
-                            self.engine
-                                .encode(body, content_related, shifted, &mut self.random)?;
+                        let (payload, id) = self.encode_body(
+                            &mut owned,
+                            borrowed,
+                            request_id,
+                            content_related,
+                            shifted,
+                        )?;
                         request_id = id;
                         payload
                     }
@@ -606,8 +615,7 @@ impl MtProtoClient {
             } else {
                 let shifted = self.now_with_shift(scheduler.clock_shift());
                 let (payload, id) =
-                    self.engine
-                        .encode(body, content_related, shifted, &mut self.random)?;
+                    self.encode_body(&mut owned, borrowed, request_id, content_related, shifted)?;
                 request_id = id;
                 payload
             };
@@ -786,6 +794,26 @@ impl MtProtoClient {
 
     pub(crate) fn consume(&mut self, incoming: Incoming) -> Result<(), ClientError> {
         self.dispatch_service(incoming)
+    }
+
+    fn encode_body(
+        &mut self,
+        owned: &mut Option<Vec<u8>>,
+        borrowed: Option<&[u8]>,
+        previous: i64,
+        content_related: bool,
+        shifted: i64,
+    ) -> Result<(Vec<u8>, i64), ClientError> {
+        let body = match owned.take() {
+            Some(body) => body,
+            None => match borrowed {
+                Some(body) => body.to_vec(),
+                None => self.engine.body_of(previous).unwrap_or_default(),
+            },
+        };
+        self.engine
+            .encode_owned(body, content_related, shifted, &mut self.random)
+            .map_err(ClientError::Engine)
     }
 
     fn now_with_shift(&self, shift: i64) -> i64 {

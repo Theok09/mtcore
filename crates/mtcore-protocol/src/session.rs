@@ -465,6 +465,13 @@ impl Session {
         Ok(Some(self.seal(msg_id, seq_no, &body, random)?))
     }
 
+    pub fn body_of(&self, msg_id: i64) -> Option<Vec<u8>> {
+        self.outbox
+            .iter()
+            .find(|entry| entry.msg_id == msg_id)
+            .map(|entry| entry.body.clone())
+    }
+
     pub fn forget(&mut self, msg_id: i64) {
         self.outbox.retain(|entry| entry.msg_id != msg_id);
     }

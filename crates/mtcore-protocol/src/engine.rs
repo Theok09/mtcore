@@ -246,6 +246,23 @@ impl Engine {
         Ok(session.resend(msg_id, random)?)
     }
 
+    pub fn body_of(&self, msg_id: i64) -> Option<Vec<u8>> {
+        self.session
+            .as_ref()
+            .and_then(|session| session.body_of(msg_id))
+    }
+
+    pub fn encode_owned(
+        &mut self,
+        body: Vec<u8>,
+        content_related: bool,
+        at: i64,
+        random: &mut dyn RandomSource,
+    ) -> Result<(Vec<u8>, i64), EngineError> {
+        let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
+        Ok(session.encode_owned(body, content_related, at, random)?)
+    }
+
     pub fn tracker(&self) -> &MessageTracker {
         &self.tracker
     }
