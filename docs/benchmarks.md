@@ -124,3 +124,15 @@ A pooled decode of those 64 frames allocates 176 times (2.75 per frame, 9 KiB pe
 frame): one plaintext buffer per frame, the message bodies the dispatcher copies
 out, and the per-chunk bookkeeping. Borrowing those bodies instead of copying
 them is the next saving, and it is recorded in the open work.
+
+### Copying the message bodies
+
+A container of 32 messages of 120 bytes used to cost one allocation and one copy
+per message while it was dispatched. Bodies are views over the plaintext buffer
+now, so the same container decodes with **2 allocations instead of 33** (one for
+the plaintext the frame is decrypted into and one for the message vector), at
+2.00 allocs/op and 4.4 KiB/op, and 8.2 us per container on the serial path.
+
+This is the largest saving available per unit of work: the cost of a body grew
+with the number of messages inside a frame, and Telegram packs many messages
+into one container under load.

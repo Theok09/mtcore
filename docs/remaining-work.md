@@ -152,3 +152,20 @@ crossover: a batch needs a frame above 1 KiB and 16 KiB in total before it is
 split. The scaling ceiling itself is the machine's core topology, measured
 against a SHA-256 baseline that caps at four workers on the same box, so raising
 the worker count further cannot help on that hardware.
+
+## The priority list for further work
+
+Measured state and what each item would buy:
+
+| item | status | note |
+| --- | --- | --- |
+| Borrowed incoming bodies | done | `Incoming` bodies are views over the decrypted plaintext; a 32-message container drops from 33 allocations to 2 |
+| Reusable plaintext buffers | partial | the single-frame path reuses a scratch buffer; the pooled path hands its plaintext to the body views, so it cannot also reuse it |
+| Per-worker scratch buffers | open | needs a buffer pool that bodies return to when the last view is dropped |
+| Zero-copy body dispatch | done | no copy between decryption and the dispatcher, and none inside containers |
+| CPU-aware scheduling | measured, not implemented | on this machine the ceiling is four performance cores, proven against a SHA-256 baseline; macOS gives no supported way to pin a thread to a core class, so a QoS experiment has to come before any policy |
+| Vectored I/O | open | `sendmsg`/`writev` for the batch path |
+| Cache-aware buffer layout | open | would follow a buffer pool |
+| Multi-buffer AES/SHA | research | no library in the dependency set offers it |
+| Binary schema | open | versioned format with bounds validation |
+| Custom unsafe AES | rejected | stays on `forbid(unsafe_code)` |
