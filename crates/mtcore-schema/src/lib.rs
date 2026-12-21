@@ -286,6 +286,127 @@ impl Schema {
         self.decode_constructor(id, &mut cursor, limits, 0)
     }
 
+    pub fn decode_borrowed<'a>(&'a self, bytes: &'a [u8]) -> Result<ValueRef<'a>, SchemaError> {
+        self.decode_borrowed_with(bytes, DecodeLimits::default())
+    }
+
+    pub fn decode_borrowed_with<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        limits: DecodeLimits,
+    ) -> Result<ValueRef<'a>, SchemaError> {
+        let mut cursor = Cursor {
+            input: bytes,
+            position: 0,
+        };
+        let id = cursor.u32()?;
+        self.decode_constructor_borrowed(id, &mut cursor, limits, 0)
+    }
+
+    fn decode_constructor_borrowed<'a>(
+        &'a self,
+        id: u32,
+        cursor: &mut Cursor<'a>,
+        limits: DecodeLimits,
+        depth: usize,
+    ) -> Result<ValueRef<'a>, SchemaError> {
+        if depth > limits.max_depth {
+            return Err(SchemaError::LimitExceeded);
+        }
+        let index = self
+            .by_id
+            .get(&id)
+            .copied()
+            .ok_or(SchemaError::UnknownConstructor(id))?;
+        let constructor = &self.constructors[index];
+        let mut fields: Vec<(&'a str, ValueRef<'a>)> = Vec::with_capacity(constructor.params.len());
+        let mut flags: HashMap<&str, i32> = HashMap::new();
+        for param in &constructor.params {
+            if param.is_flags {
+                let value = cursor.i32()?;
+                flags.insert(param.name.as_str(), value);
+                fields.push((param.name.as_str(), ValueRef::Int(value)));
+                continue;
+            }
+            if let Some(condition) = &param.condition {
+                let current = *flags
+                    .get(condition.field.as_str())
+                    .ok_or(SchemaError::MissingFlags)?;
+                if current & (1 << condition.bit) == 0 {
+                    continue;
+                }
+            }
+            let value = self.decode_field_borrowed(&param.field_type, cursor, limits, depth)?;
+            fields.push((param.name.as_str(), value));
+        }
+        Ok(ValueRef::Object(ObjectRef {
+            id: constructor.id,
+            name: constructor.name.as_str(),
+            fields,
+        }))
+    }
+
+    fn decode_field_borrowed<'a>(
+        &'a self,
+        field_type: &FieldType,
+        cursor: &mut Cursor<'a>,
+        limits: DecodeLimits,
+        depth: usize,
+    ) -> Result<ValueRef<'a>, SchemaError> {
+        match field_type {
+            FieldType::Int => Ok(ValueRef::Int(cursor.i32()?)),
+            FieldType::Long => Ok(ValueRef::Long(cursor.i64()?)),
+            FieldType::Int128 => Ok(ValueRef::Int128(
+                cursor.bytes(16)?.try_into().unwrap_or_default(),
+            )),
+            FieldType::Int256 => Ok(ValueRef::Int256(
+                cursor.bytes(32)?.try_into().unwrap_or_default(),
+            )),
+            FieldType::Double => Ok(ValueRef::Double(f64::from_bits(cursor.u64()?))),
+            FieldType::String => {
+                let length = cursor.length(limits.max_value_bytes)?;
+                let bytes = cursor.bytes(length)?;
+                let text = std::str::from_utf8(bytes).map_err(|_| SchemaError::InvalidUtf8)?;
+                cursor.skip_padding(length)?;
+                Ok(ValueRef::Str(text))
+            }
+            FieldType::Bytes => {
+                let length = cursor.length(limits.max_value_bytes)?;
+                let bytes = cursor.bytes(length)?;
+                cursor.skip_padding(length)?;
+                Ok(ValueRef::Bytes(bytes))
+            }
+            FieldType::Bool => match cursor.u32()? {
+                TRUE_CONSTRUCTOR => Ok(ValueRef::Bool(true)),
+                FALSE_CONSTRUCTOR => Ok(ValueRef::Bool(false)),
+                other => Err(SchemaError::UnknownConstructor(other)),
+            },
+            FieldType::True => Ok(ValueRef::Bool(true)),
+            FieldType::Object | FieldType::Named(_) => {
+                let id = cursor.u32()?;
+                self.decode_constructor_borrowed(id, cursor, limits, depth + 1)
+            }
+            FieldType::Vector(inner) => {
+                let mut first = cursor.u32()?;
+                if first == VECTOR_CONSTRUCTOR {
+                    first = cursor.u32()?;
+                }
+                if first > i32::MAX as u32 {
+                    return Err(SchemaError::LimitExceeded);
+                }
+                let count = first as usize;
+                if count > limits.max_items {
+                    return Err(SchemaError::LimitExceeded);
+                }
+                let mut items = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    items.push(self.decode_field_borrowed(inner, cursor, limits, depth + 1)?);
+                }
+                Ok(ValueRef::Vector(items))
+            }
+        }
+    }
+
     pub fn decode_as(&self, field_type: &FieldType, bytes: &[u8]) -> Result<Value, SchemaError> {
         let mut cursor = Cursor {
             input: bytes,
@@ -395,6 +516,84 @@ impl Schema {
                 }
                 Ok(Value::Vector(items))
             }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ValueRef<'a> {
+    Int(i32),
+    Long(i64),
+    Int128([u8; 16]),
+    Int256([u8; 32]),
+    Double(f64),
+    Str(&'a str),
+    Bytes(&'a [u8]),
+    Bool(bool),
+    Vector(Vec<ValueRef<'a>>),
+    Object(ObjectRef<'a>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectRef<'a> {
+    pub id: u32,
+    pub name: &'a str,
+    pub fields: Vec<(&'a str, ValueRef<'a>)>,
+}
+
+impl<'a> ValueRef<'a> {
+    pub fn field(&self, name: &str) -> Option<&ValueRef<'a>> {
+        match self {
+            Self::Object(object) => object
+                .fields
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    pub fn object_name(&self) -> Option<&'a str> {
+        match self {
+            Self::Object(object) => Some(object.name),
+            _ => None,
+        }
+    }
+
+    pub fn as_int(&self) -> Option<i32> {
+        match self {
+            Self::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&'a str> {
+        match self {
+            Self::Str(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn to_owned(&self) -> Value {
+        match self {
+            Self::Int(value) => Value::Int(*value),
+            Self::Long(value) => Value::Long(*value),
+            Self::Int128(value) => Value::Int128(*value),
+            Self::Int256(value) => Value::Int256(*value),
+            Self::Double(value) => Value::Double(*value),
+            Self::Str(value) => Value::String((*value).to_string()),
+            Self::Bytes(value) => Value::Bytes((*value).to_vec()),
+            Self::Bool(value) => Value::Bool(*value),
+            Self::Vector(items) => Value::Vector(items.iter().map(Self::to_owned).collect()),
+            Self::Object(object) => Value::Object(Object {
+                id: object.id,
+                name: object.name.to_string(),
+                fields: object
+                    .fields
+                    .iter()
+                    .map(|(field, value)| ((*field).to_string(), value.to_owned()))
+                    .collect(),
+            }),
         }
     }
 }

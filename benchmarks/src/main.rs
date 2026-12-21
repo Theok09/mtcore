@@ -282,6 +282,19 @@ fn main() {
     }
     let total: Duration = samples.iter().sum();
     report("schema decode 2 dcOption", iterations, total);
+    let mut borrowed_samples = Vec::with_capacity(iterations as usize);
+    for _ in 0..iterations {
+        let start = Instant::now();
+        let value = schema.decode_borrowed(&dc_options).expect("decode");
+        borrowed_samples.push(start.elapsed());
+        std::hint::black_box(value);
+    }
+    let borrowed_total: Duration = borrowed_samples.iter().sum();
+    report(
+        "schema decode borrowed 2 dcOption",
+        iterations,
+        borrowed_total,
+    );
     println!(
         "{:<30} p50 {:>7.3} p95 {:>7.3} p99 {:>7.3} us",
         "schema decode latency",
@@ -318,6 +331,9 @@ fn main() {
     });
     measure_allocations("schema decode allocations", 2_000, || {
         std::hint::black_box(schema.decode(&dc_options).expect("decode"));
+    });
+    measure_allocations("schema borrowed decode allocations", 2_000, || {
+        std::hint::black_box(schema.decode_borrowed(&dc_options).expect("decode"));
     });
 
     let idle_start = process_cpu_seconds();
