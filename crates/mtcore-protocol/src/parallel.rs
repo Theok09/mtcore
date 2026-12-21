@@ -3,14 +3,47 @@ use std::thread::{self, JoinHandle};
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchPolicy {
+    pub min_frame_bytes: usize,
+    pub min_batch_bytes: usize,
+    pub max_workers: usize,
+}
+
+impl Default for DispatchPolicy {
+    fn default() -> Self {
+        Self {
+            min_frame_bytes: 1_024,
+            min_batch_bytes: 16 * 1_024,
+            max_workers: 0,
+        }
+    }
+}
+
+impl DispatchPolicy {
+    pub fn worker_limit(&self, available: usize) -> usize {
+        let ceiling = if self.max_workers == 0 {
+            available_workers()
+        } else {
+            self.max_workers
+        };
+        ceiling.min(available).max(1)
+    }
+}
+
 pub struct WorkerPool {
     senders: Vec<Sender<Job>>,
     handles: Vec<JoinHandle<()>>,
     next: usize,
+    policy: DispatchPolicy,
 }
 
 impl WorkerPool {
     pub fn new(workers: usize) -> Self {
+        Self::with_policy(workers, DispatchPolicy::default())
+    }
+
+    pub fn with_policy(workers: usize, policy: DispatchPolicy) -> Self {
         let mut senders = Vec::with_capacity(workers);
         let mut handles = Vec::with_capacity(workers);
         for index in 0..workers {
@@ -30,7 +63,12 @@ impl WorkerPool {
             senders,
             handles,
             next: 0,
+            policy,
         }
+    }
+
+    pub fn policy(&self) -> DispatchPolicy {
+        self.policy
     }
 
     pub fn workers(&self) -> usize {
@@ -73,21 +111,22 @@ pub fn available_workers() -> usize {
 }
 
 pub fn plan_workers(frame_bytes: &[usize], maximum: usize) -> usize {
-    let maximum = maximum.min(available_workers()).max(1);
+    plan_workers_with(frame_bytes, maximum, DispatchPolicy::default())
+}
+
+pub fn plan_workers_with(frame_bytes: &[usize], maximum: usize, policy: DispatchPolicy) -> usize {
+    let maximum = policy.worker_limit(maximum);
     if maximum <= 1 || frame_bytes.is_empty() {
         return 1;
     }
     let total: usize = frame_bytes.iter().sum();
     let largest = frame_bytes.iter().copied().max().unwrap_or_default();
-    if largest < MEDIUM_FRAME_BYTES || total < MEDIUM_BATCH_BYTES {
+    if largest < policy.min_frame_bytes || total < policy.min_batch_bytes {
         return 1;
     }
-    let by_bytes = total.div_ceil(MEDIUM_BATCH_BYTES);
+    let by_bytes = total.div_ceil(policy.min_batch_bytes);
     by_bytes.clamp(1, maximum)
 }
-
-const MEDIUM_FRAME_BYTES: usize = 1_024;
-const MEDIUM_BATCH_BYTES: usize = 16 * 1_024;
 
 #[cfg(test)]
 mod tests {
@@ -115,6 +154,36 @@ mod tests {
         let mut pool = WorkerPool::new(0);
         assert_eq!(pool.workers(), 0);
         assert!(!pool.submit(Box::new(|| {})));
+    }
+
+    #[test]
+    fn the_policy_decides_the_crossover() {
+        let eager = DispatchPolicy {
+            min_frame_bytes: 64,
+            min_batch_bytes: 1_024,
+            max_workers: 4,
+        };
+        assert_eq!(plan_workers_with(&[128; 64], 4, eager), 4);
+        let lazy = DispatchPolicy {
+            min_frame_bytes: 1_024,
+            min_batch_bytes: 64 * 1_024,
+            max_workers: 4,
+        };
+        assert_eq!(plan_workers_with(&[1_024; 8], 4, lazy), 1);
+        assert_eq!(plan_workers_with(&[1_024; 8], 4, eager), 4);
+        assert_eq!(
+            plan_workers_with(&[4_096; 64], 4, DispatchPolicy::default()),
+            4
+        );
+    }
+
+    #[test]
+    fn the_policy_caps_the_worker_count() {
+        let capped = DispatchPolicy {
+            max_workers: 2,
+            ..DispatchPolicy::default()
+        };
+        assert_eq!(plan_workers_with(&[65_536; 16], 32, capped), 2);
     }
 
     #[test]

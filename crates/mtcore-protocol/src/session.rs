@@ -19,7 +19,7 @@ use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::parallel::{WorkerPool, plan_workers};
+use crate::parallel::WorkerPool;
 
 const SERVER_TO_CLIENT_OFFSET: usize = 8;
 const OUTBOX_LIMIT: usize = 64;
@@ -696,7 +696,7 @@ impl Session {
     ) -> Result<Vec<Vec<u8>>, SessionError> {
         incoming.clear();
         let sizes: Vec<usize> = frames.iter().map(|frame| frame.len()).collect();
-        let workers = plan_workers(&sizes, pool.workers());
+        let workers = crate::parallel::plan_workers_with(&sizes, pool.workers(), pool.policy());
         if workers <= 1 || frames.len() < 2 {
             for frame in &frames {
                 let mut items = Vec::new();
@@ -1002,7 +1002,7 @@ impl Session {
     }
 }
 
-fn open_frame(
+pub fn open_frame(
     auth_key: &AuthKey,
     payload: &[u8],
     plaintext: &mut Vec<u8>,

@@ -2,10 +2,11 @@ use mtcore_crypto::RandomSource;
 use mtcore_crypto::{SeededRandom, ige_decrypt, ige_encrypt, sha256, sha256_pair};
 use mtcore_framing::{Decode, Decoder, Encoder, Transport};
 use mtcore_protocol::parallel::WorkerPool;
-use mtcore_protocol::{AuthKey, Incoming, Session};
+use mtcore_protocol::{AuthKey, Incoming, Session, open_frame};
 use mtcore_schema::Schema;
 use mtcore_tl::{TlReader, TlWriter};
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -509,6 +510,119 @@ fn main() {
         );
         std::hint::black_box(recycled);
         pool.shutdown();
+    }
+
+    {
+        let auth_key_arc = Arc::new(auth_key.clone());
+        for workers in [1usize, 2, 4, 8] {
+            let chunk = parallel_frames.len().div_ceil(workers);
+            let mut samples = Vec::with_capacity(8);
+            for _ in 0..8 {
+                let mut plaintexts: Vec<Vec<u8>> =
+                    parallel_frames.iter().map(|_| Vec::new()).collect();
+                let start = Instant::now();
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for (outputs, inputs) in plaintexts
+                        .chunks_mut(chunk)
+                        .zip(parallel_frames.chunks(chunk))
+                    {
+                        let key = Arc::clone(&auth_key_arc);
+                        handles.push(scope.spawn(move || {
+                            for (output, frame) in outputs.iter_mut().zip(inputs.iter()) {
+                                let _ = open_frame(&key, frame, output);
+                            }
+                        }));
+                    }
+                    for handle in handles {
+                        let _ = handle.join();
+                    }
+                });
+                samples.push(start.elapsed());
+                std::hint::black_box(plaintexts.len());
+            }
+            samples.sort();
+            let total: f64 = samples.iter().map(|sample| sample.as_secs_f64()).sum();
+            println!(
+                "{:<30} {:>10.1} MB/s p50 {:>7.1} us",
+                format!("decrypt only {workers} workers"),
+                (parallel_frames.len() as f64 * 4096.0) / (total / samples.len() as f64) / 1e6,
+                samples[samples.len() / 2].as_secs_f64() * 1e6
+            );
+        }
+        for workers in [1usize, 2, 4, 8] {
+            let chunk = parallel_frames.len().div_ceil(workers);
+            let mut samples = Vec::with_capacity(8);
+            for _ in 0..8 {
+                let start = Instant::now();
+                let mut digest = [0u8; 32];
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for inputs in parallel_frames.chunks(chunk) {
+                        handles.push(scope.spawn(move || {
+                            let mut local = [0u8; 32];
+                            for frame in inputs {
+                                local = sha256(frame);
+                            }
+                            local
+                        }));
+                    }
+                    for handle in handles {
+                        if let Ok(value) = handle.join() {
+                            digest = value;
+                        }
+                    }
+                });
+                samples.push(start.elapsed());
+                std::hint::black_box(digest);
+            }
+            samples.sort();
+            let total: f64 = samples.iter().map(|sample| sample.as_secs_f64()).sum();
+            println!(
+                "{:<30} {:>10.1} MB/s p50 {:>7.1} us",
+                format!("sha256 baseline {workers} workers"),
+                (parallel_frames.len() as f64 * 4096.0) / (total / samples.len() as f64) / 1e6,
+                samples[samples.len() / 2].as_secs_f64() * 1e6
+            );
+        }
+
+        for jobs in [1usize, 2, 4, 8] {
+            let mut pool = WorkerPool::new(jobs);
+            let mut samples = Vec::with_capacity(32);
+            for _ in 0..32 {
+                let start = Instant::now();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                for _ in 0..jobs {
+                    let channel = sender.clone();
+                    let _ = pool.submit(Box::new(move || {
+                        let _ = channel.send(());
+                    }));
+                }
+                drop(sender);
+                for _ in 0..jobs {
+                    let _ = receiver.recv();
+                }
+                samples.push(start.elapsed());
+            }
+            samples.sort();
+            println!(
+                "{:<30} {:>10.2} us p50 {:>7.2} us",
+                format!("pool round trip {jobs} jobs"),
+                samples.iter().map(|s| s.as_secs_f64() * 1e6).sum::<f64>() / samples.len() as f64,
+                samples[samples.len() / 2].as_secs_f64() * 1e6
+            );
+            pool.shutdown();
+        }
+        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+        let mut pool = WorkerPool::new(8);
+        measure_allocations("pooled decode 4KiB x64", 8, || {
+            let frames = parallel_frames.clone();
+            let mut items = Vec::new();
+            let recycled = session
+                .decode_frames_pooled(&mut pool, frames, &mut items)
+                .expect("pooled");
+            std::hint::black_box((items.len(), recycled.len()));
+        });
     }
 
     let small_frames: Vec<Vec<u8>> = (0..64)

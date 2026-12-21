@@ -39,7 +39,7 @@ pub use service_messages::{
     NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, ServiceKind,
     UPDATE_SHORT, UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG, VECTOR, classify,
 };
-pub use session::{Session, SessionError, SessionState, session_message_keys};
+pub use session::{Session, SessionError, SessionState, open_frame, session_message_keys};
 pub use state::{
     MAX_STATE_IDS, MessageStatus, StateError, StateInfo, msg_resend_req, msgs_state_req,
     parse_state_info,

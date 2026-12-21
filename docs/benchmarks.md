@@ -93,3 +93,34 @@ PGO was measured rather than assumed, and it did not help. A profile was collect
 | benchmark binary | 1.02 MiB | 1.03 MiB |
 
 The differences are inside the run-to-run spread on this machine. The reason is visible in the profile: the hot path is a tight loop over library code (`sha2`'s assembly backend, the `aes` crate's intrinsics, `memcpy`), which is already inlined and branch-predictable, and the benchmark harness has no application-level branch structure for a profile to specialise. PGO is therefore not part of the build; it would add a two-pass build to every CI run for no measurable gain. Revisit if the client grows a branch-heavy control plane, such as update application or media scheduling, where profiles usually do pay.
+
+### Why parallel decoding stops scaling
+
+The machine is an Apple M5 with 10 cores: 4 "super" and 6 efficiency cores. Three
+shapes were measured over the same batch of 64 frames of 4 KiB, so the ceiling
+can be attributed rather than guessed.
+
+| workers | SHA-256 only (no shared state) | decrypt only (scoped) | decrypt + apply (pool) |
+| ---: | ---: | ---: | ---: |
+| 1 | 2745 MB/s | 979 MB/s | 1026 MB/s |
+| 2 | 3639 MB/s | 1565 MB/s | 1557 MB/s |
+| 4 | 3989 MB/s | 2214 MB/s | 1847 MB/s |
+| 8 | 2869 MB/s | 2155 MB/s | 2767 MB/s |
+
+The SHA-256 baseline shares nothing, allocates nothing and takes no lock, and it
+peaks at four workers and drops at eight exactly like decryption does. That
+rules out the ordered session commit, the shared queue and the allocator as the
+cause: the limit is the core topology, and work placed on the six efficiency
+cores runs slower than the same work on the four performance cores.
+
+Two costs of the pool itself are measured separately. Handing one job to a
+worker and waiting for it costs 4.6 us (p50), 5.9 us for two, 11.7 us for four
+and 17.6 us for eight, so a wake-up is the floor and the marginal job is cheap.
+A batch of 64 frames of 4 KiB spends about 4% of its 250 us in the hand-off,
+which is why the pool wins there; a batch of 64 frames of 128 bytes only takes
+21 us, which is why the dispatch policy keeps it on one worker.
+
+A pooled decode of those 64 frames allocates 176 times (2.75 per frame, 9 KiB per
+frame): one plaintext buffer per frame, the message bodies the dispatcher copies
+out, and the per-chunk bookkeeping. Borrowing those bodies instead of copying
+them is the next saving, and it is recorded in the open work.

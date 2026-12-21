@@ -142,3 +142,13 @@ request whose outbox entry was gone was still sent again under a new id.
 Still open in this area: the client reconnects once per call. A repeated
 disconnect inside one request, and the resumption of a whole batch of unresolved
 requests after a reconnect, are not covered yet.
+
+## Parallel dispatch policy
+
+`DispatchPolicy` is configurable now (`min_frame_bytes`, `min_batch_bytes`,
+`max_workers`, the last with 0 meaning "the machine's core count"), and
+`WorkerPool::with_policy` applies it. The defaults come from the measured
+crossover: a batch needs a frame above 1 KiB and 16 KiB in total before it is
+split. The scaling ceiling itself is the machine's core topology, measured
+against a SHA-256 baseline that caps at four workers on the same box, so raising
+the worker count further cannot help on that hardware.
