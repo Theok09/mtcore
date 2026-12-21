@@ -42,6 +42,10 @@ pub enum Incoming {
         bad_message_id: i64,
         error_code: i32,
     },
+    StateInfo {
+        request_id: i64,
+        statuses: Vec<u8>,
+    },
     Compressed {
         constructor: u32,
     },

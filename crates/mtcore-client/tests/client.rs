@@ -243,7 +243,7 @@ fn handshake_session_and_rpc_over_tcp() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(1),
         };
@@ -346,7 +346,7 @@ fn rpc_errors_surface_to_the_caller() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(3),
         };
@@ -431,7 +431,7 @@ fn flood_wait_errors_are_reported_when_the_budget_is_zero() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(4),
         };
@@ -466,7 +466,7 @@ fn flood_waits_are_awaited_and_the_request_is_resent() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(5),
         };
@@ -532,7 +532,7 @@ fn retries_after_a_rejected_message() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(9),
         };
@@ -589,7 +589,7 @@ fn surfaces_migration_errors_and_gzip_results() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(0x31),
         };
@@ -649,7 +649,7 @@ fn resumes_a_saved_session_without_a_handshake() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(0x44),
         };
@@ -707,7 +707,7 @@ fn resumes_a_saved_session_without_a_handshake() {
             auth_key: resumed_key,
             salt: resumed_salt,
             session_id: resumed_session,
-            msg_id: 1_783_001_186_000_000_001,
+            msg_id: (1_783_001_186i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(0x55),
         };
@@ -731,8 +731,20 @@ fn resumes_a_saved_session_without_a_handshake() {
     second.join().unwrap();
 }
 
+fn state_info(request_id: i64, statuses: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&0x04de_b57du32.to_le_bytes());
+    body.extend_from_slice(&request_id.to_le_bytes());
+    body.push(statuses.len() as u8);
+    body.extend_from_slice(statuses);
+    while body.len() % 4 != 0 {
+        body.push(0);
+    }
+    body
+}
+
 #[test]
-fn a_timed_out_request_is_resent_with_the_same_message_id() {
+fn a_timed_out_request_is_checked_and_resent_with_a_new_id() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = mpsc::channel();
@@ -748,35 +760,45 @@ fn a_timed_out_request_is_resent_with_the_same_message_id() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(6),
         };
         let mut server = server.handshake();
         let first = server.expect_requests();
-        let first_request = first
+        let request = first
             .iter()
             .find(|message| message.body.ends_with(&[7, 7, 7, 7]))
             .expect("request");
-        let first_id = first_request.msg_id;
-        let second = server.expect_requests();
-        let second_request = second
+        let first_id = request.msg_id;
+        let state = server.expect_requests();
+        let state_request = state
+            .iter()
+            .find(|message| {
+                message.body.len() >= 4
+                    && u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0xda69_fb52
+            })
+            .expect("state request");
+        let asked = i64::from_le_bytes(state_request.body[8..16].try_into().expect("status id"));
+        assert_eq!(asked, first_id);
+        server.send_encrypted(&state_info(state_request.msg_id, &[2]), false);
+        let resent = server.expect_requests();
+        let request = resent
             .iter()
             .find(|message| message.body.ends_with(&[7, 7, 7, 7]))
             .expect("resent request");
-        let second_id = second_request.msg_id;
-        assert_eq!(second_request.body, first_request.body);
+        let second_id = request.msg_id;
         sender.send((first_id, second_id)).expect("send ids");
         server.send_encrypted(&rpc_result(second_id, &[4, 3, 2, 1]), true);
     });
     let mut config = config_with_flood_wait(address, Duration::from_secs(0));
-    config.timeout = Duration::from_millis(600);
+    config.timeout = Duration::from_millis(400);
     config.max_attempts = 4;
     let mut client = MtProtoClient::connect(config).expect("connect");
     let response = client.invoke(&[7, 7, 7, 7]).expect("response");
     assert_eq!(response, vec![4, 3, 2, 1]);
     let (first_id, second_id) = receiver.recv().expect("ids");
-    assert_eq!(first_id, second_id);
+    assert_ne!(first_id, second_id);
     handle.join().expect("server");
 }
 
@@ -796,7 +818,7 @@ fn multiplexes_two_requests_in_one_container() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(7),
         };
@@ -853,7 +875,7 @@ fn a_duplicate_response_is_ignored_without_breaking_the_session() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(8),
         };
@@ -902,7 +924,7 @@ fn a_corrupted_response_is_rejected_and_the_session_survives() {
             auth_key: AuthKey::new([0; 256]),
             salt: 0,
             session_id: 0,
-            msg_id: 1_783_001_185_000_000_001,
+            msg_id: (1_783_001_185i64 << 32) + 1,
             seq_no: 0,
             random: FixedRandom(9),
         };
@@ -932,5 +954,58 @@ fn a_corrupted_response_is_rejected_and_the_session_survives() {
         client.invoke(&[0xdd, 0, 0, 0]).expect("recovery"),
         vec![3, 3, 3, 3]
     );
+    handle.join().expect("server");
+}
+
+#[test]
+fn a_message_the_server_already_has_is_not_resent() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [0x28; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: (1_783_001_185i64 << 32) + 1,
+            seq_no: 0,
+            random: FixedRandom(10),
+        };
+        let mut server = server.handshake();
+        let first = server.expect_requests();
+        let request = first
+            .iter()
+            .find(|message| message.body.ends_with(&[9, 9, 9, 9]))
+            .expect("request");
+        let first_id = request.msg_id;
+        let state = server.expect_requests();
+        let state_request = state
+            .iter()
+            .find(|message| {
+                message.body.len() >= 4
+                    && u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0xda69_fb52
+            })
+            .expect("state request");
+        server.send_encrypted(&state_info(state_request.msg_id, &[4]), false);
+        thread::sleep(Duration::from_millis(150));
+        server.send_encrypted(&rpc_result(first_id, &[5, 5, 5, 5]), true);
+        sender.send(()).expect("done");
+    });
+    let mut config = config_with_flood_wait(address, Duration::from_secs(0));
+    config.timeout = Duration::from_millis(300);
+    config.max_attempts = 4;
+    let mut client = MtProtoClient::connect(config).expect("connect");
+    assert_eq!(
+        client.invoke(&[9, 9, 9, 9]).expect("response"),
+        vec![5, 5, 5, 5]
+    );
+    receiver.recv().expect("server done");
     handle.join().expect("server");
 }

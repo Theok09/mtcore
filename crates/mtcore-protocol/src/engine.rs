@@ -282,6 +282,16 @@ impl Engine {
         Ok((payload, ids))
     }
 
+    pub fn decode_at(
+        &mut self,
+        payload: &[u8],
+        unix_time: i64,
+    ) -> Result<Vec<Incoming>, EngineError> {
+        let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
+        session.set_time_hint(unix_time);
+        self.decode(payload)
+    }
+
     pub fn decode(&mut self, payload: &[u8]) -> Result<Vec<Incoming>, EngineError> {
         let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
         let incoming = session.decode(payload)?;

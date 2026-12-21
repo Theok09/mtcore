@@ -19,6 +19,12 @@ pub const GZIP_PACKED: u32 = 0x3072_cfa1;
 pub const RPC_RESULT: u32 = 0xf35c_6d01;
 pub const RPC_ERROR: u32 = 0x2144_ca19;
 pub const MSGS_ACK: u32 = 0x62d6_b459;
+pub const MSGS_STATE_REQ: u32 = 0xda69_fb52;
+pub const MSGS_STATE_INFO: u32 = 0x04de_b57d;
+pub const MSGS_ALL_INFO: u32 = 0x8cc0_d131;
+pub const MSG_RESEND_REQ: u32 = 0x7d86_1a08;
+pub const MSG_DETAILED_INFO: u32 = 0x276d_3ec6;
+pub const MSG_NEW_DETAILED_INFO: u32 = 0x809d_b6df;
 pub const BAD_SERVER_SALT: u32 = 0xedab_447b;
 pub const BAD_MSG_NOTIFICATION: u32 = 0xa7ef_f811;
 pub const NEW_SESSION_CREATED: u32 = 0x9ec2_0908;
@@ -38,6 +44,10 @@ pub enum ServiceKind {
     RpcResult,
     RpcError,
     Acknowledgement,
+    StateRequest,
+    StateInfo,
+    ResendRequest,
+    DetailedInfo,
     BadServerSalt,
     BadMessage,
     NewSession,
@@ -55,6 +65,10 @@ pub fn classify(constructor: u32) -> ServiceKind {
         RPC_RESULT => ServiceKind::RpcResult,
         RPC_ERROR => ServiceKind::RpcError,
         MSGS_ACK => ServiceKind::Acknowledgement,
+        MSGS_STATE_REQ => ServiceKind::StateRequest,
+        MSGS_STATE_INFO | MSGS_ALL_INFO => ServiceKind::StateInfo,
+        MSG_RESEND_REQ => ServiceKind::ResendRequest,
+        MSG_DETAILED_INFO | MSG_NEW_DETAILED_INFO => ServiceKind::DetailedInfo,
         BAD_SERVER_SALT => ServiceKind::BadServerSalt,
         BAD_MSG_NOTIFICATION => ServiceKind::BadMessage,
         NEW_SESSION_CREATED => ServiceKind::NewSession,

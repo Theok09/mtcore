@@ -11,8 +11,8 @@ use mtcore_crypto::{CryptoError, RandomSource, SeededRandom, SystemRandom};
 use mtcore_framing::Item;
 use mtcore_network::{NetworkError, TcpTransport};
 use mtcore_protocol::{
-    AuthKey, HandshakeError, HandshakeMode, Incoming, SessionError, UnencryptedError,
-    flood_wait_seconds,
+    AuthKey, HandshakeError, HandshakeMode, Incoming, MessageStatus, SessionError, StateInfo,
+    UnencryptedError, flood_wait_seconds, msg_resend_req, msgs_state_req, parse_state_info,
 };
 use mtcore_protocol::{Engine as ProtocolEngine, EngineError};
 use mtcore_schema::Schema;
@@ -177,7 +177,7 @@ impl MtProtoClient {
                 transport,
                 engine,
                 server_time: resume.server_time,
-                clock_offset: 0,
+                clock_offset: i64::from(resume.server_time) - unix_time(),
                 updates: UpdateQueue::default(),
                 random: SeededRandom::from_system()
                     .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
@@ -324,6 +324,44 @@ impl MtProtoClient {
         let response = self.request_difference(state)?;
         let schema = Schema::embedded().map_err(|error| ClientError::Update(error.into()))?;
         summarize_difference(schema, &response).map_err(ClientError::Update)
+    }
+
+    pub fn query_message_state(&mut self, ids: &[i64]) -> Result<StateInfo, ClientError> {
+        let request = msgs_state_req(ids).map_err(|_| ClientError::Unsupported)?;
+        let (payload, request_id) =
+            self.engine
+                .encode(&request, false, self.now(), &mut self.random)?;
+        self.transport.send(&payload, &[], false)?;
+        loop {
+            let incoming = self.read_incoming()?;
+            for item in incoming {
+                match item {
+                    Incoming::StateInfo {
+                        request_id: id,
+                        statuses,
+                    } if id == request_id => {
+                        return Ok(StateInfo {
+                            request_id: id,
+                            statuses,
+                        });
+                    }
+                    other => self.consume(other)?,
+                }
+            }
+        }
+    }
+
+    pub fn request_resend(&mut self, ids: &[i64]) -> Result<(), ClientError> {
+        let request = msg_resend_req(ids).map_err(|_| ClientError::Unsupported)?;
+        let (payload, _) = self
+            .engine
+            .encode(&request, false, self.now(), &mut self.random)?;
+        self.transport.send(&payload, &[], false)?;
+        Ok(())
+    }
+
+    pub fn parse_state_info(&self, body: &[u8]) -> Result<StateInfo, ClientError> {
+        parse_state_info(body).map_err(|_| ClientError::Unsupported)
     }
 
     pub fn invoke_batch(
@@ -531,10 +569,35 @@ impl MtProtoClient {
         let mut pause = None;
         let mut request_id = 0i64;
         let mut reuse_id = false;
+        let mut wait_only = false;
         loop {
             scheduler.begin_attempt();
             if let Some(duration) = pause.take() {
                 std::thread::sleep(duration);
+            }
+            if wait_only {
+                wait_only = false;
+                let incoming = match self.read_incoming() {
+                    Ok(items) => items,
+                    Err(ClientError::Timeout) => {
+                        if !scheduler.can_retry() {
+                            return Err(ClientError::RetriesExhausted);
+                        }
+                        wait_only = true;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                for item in incoming {
+                    match item {
+                        Incoming::RpcResult {
+                            request_id: id,
+                            body,
+                        } if id == request_id => return Ok(body),
+                        other => self.consume(other)?,
+                    }
+                }
+                continue;
             }
             let payload = if reuse_id {
                 match self.engine.resend(request_id, &mut self.random)? {
@@ -564,8 +627,19 @@ impl MtProtoClient {
                     Ok(items) => items,
                     Err(ClientError::Timeout) => {
                         self.engine.expire(request_id);
+                        let status = self
+                            .query_message_state(&[request_id])
+                            .ok()
+                            .and_then(|info| info.statuses.first().copied());
+                        match status {
+                            Some(byte) if !MessageStatus::needs_resend(byte) => {
+                                wait_only = true;
+                            }
+                            _ => {
+                                reuse_id = false;
+                            }
+                        }
                         resend = true;
-                        reuse_id = true;
                         break;
                     }
                     Err(error) => return Err(error),
@@ -682,7 +756,8 @@ impl MtProtoClient {
     fn read_incoming(&mut self) -> Result<Vec<Incoming>, ClientError> {
         loop {
             let frame = next_frame(&mut self.transport)?;
-            let incoming = self.engine.decode(&frame)?;
+            let unix_time = self.now();
+            let incoming = self.engine.decode_at(&frame, unix_time)?;
             if !incoming.is_empty() {
                 return Ok(incoming);
             }

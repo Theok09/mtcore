@@ -126,6 +126,8 @@ pub struct Session {
     pending_acks: AckQueue,
     outbox: VecDeque<Outgoing>,
     future_salts: Vec<FutureSalt>,
+    scratch: Vec<u8>,
+    time_hint: i64,
     seen: VecDeque<i64>,
     decompressed_limit: usize,
 }
@@ -137,15 +139,24 @@ struct Outgoing {
     body: Vec<u8>,
 }
 
+pub fn session_message_keys(
+    auth_key: &AuthKey,
+    msg_key: &[u8],
+    offset: usize,
+) -> ([u8; 32], [u8; 32]) {
+    message_keys(auth_key, msg_key, offset)
+}
+
 fn message_keys(auth_key: &AuthKey, msg_key: &[u8], offset: usize) -> ([u8; 32], [u8; 32]) {
     let key = auth_key.as_bytes();
-    let mut first_input = Vec::with_capacity(36);
-    first_input.extend_from_slice(msg_key);
-    first_input.extend_from_slice(&key[offset..offset + 36]);
+    let mut first_input = [0u8; 48];
+    first_input[..16].copy_from_slice(&msg_key[..16]);
+    first_input[16..].copy_from_slice(&key[offset..offset + 32]);
     let first = sha256(&first_input);
-    let mut second_input = Vec::with_capacity(36);
-    second_input.extend_from_slice(&key[40 + offset..76 + offset]);
-    second_input.extend_from_slice(msg_key);
+    let mut second_input = [0u8; 48];
+    second_input[..16].copy_from_slice(&key[32 + offset..48 + offset]);
+    second_input[16..32].copy_from_slice(&msg_key[..16]);
+    second_input[32..].copy_from_slice(&key[48 + offset..64 + offset]);
     let second = sha256(&second_input);
     let mut aes_key = [0u8; 32];
     aes_key[..8].copy_from_slice(&first[..8]);
@@ -185,6 +196,8 @@ impl Session {
             pending_acks: AckQueue::default(),
             outbox: VecDeque::new(),
             future_salts: Vec::new(),
+            scratch: Vec::new(),
+            time_hint: 0,
             seen: VecDeque::with_capacity(REPLAY_WINDOW),
             decompressed_limit: DEFAULT_DECOMPRESSED_LIMIT,
         })
@@ -227,6 +240,10 @@ impl Session {
 
     pub fn set_salt(&mut self, salt: i64) {
         self.salt.adopt(salt);
+    }
+
+    pub fn set_time_hint(&mut self, unix_time: i64) {
+        self.time_hint = unix_time;
     }
 
     pub fn set_future_salts(&mut self, salts: &[FutureSalt]) {
@@ -418,25 +435,24 @@ impl Session {
     ) -> Result<Vec<u8>, SessionError> {
         let base = 8 + 8 + 8 + 4 + 4 + body.len();
         let padding = padding_length(base, random)?;
-        let mut plaintext = Vec::with_capacity(base + padding);
-        plaintext.extend_from_slice(&self.salt.current().to_le_bytes());
-        plaintext.extend_from_slice(&self.session_id.to_le_bytes());
-        plaintext.extend_from_slice(&msg_id.to_le_bytes());
-        plaintext.extend_from_slice(&seq_no.to_le_bytes());
-        plaintext.extend_from_slice(&(body.len() as i32).to_le_bytes());
-        plaintext.extend_from_slice(body);
-        let start = plaintext.len();
-        plaintext.resize(start + padding, 0);
-        random.fill(&mut plaintext[start..])?;
-        let digest = sha256_pair(&self.auth_key.as_bytes()[88..120], &plaintext);
+        let header = AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES;
+        let mut payload = Vec::with_capacity(header + base + padding);
+        payload.resize(header, 0);
+        payload.extend_from_slice(&self.salt.current().to_le_bytes());
+        payload.extend_from_slice(&self.session_id.to_le_bytes());
+        payload.extend_from_slice(&msg_id.to_le_bytes());
+        payload.extend_from_slice(&seq_no.to_le_bytes());
+        payload.extend_from_slice(&(body.len() as i32).to_le_bytes());
+        payload.extend_from_slice(body);
+        let padding_start = payload.len();
+        payload.resize(padding_start + padding, 0);
+        random.fill(&mut payload[padding_start..])?;
+        let digest = sha256_pair(&self.auth_key.as_bytes()[88..120], &payload[header..]);
         let msg_key: [u8; MESSAGE_KEY_BYTES] = digest[8..24].try_into().unwrap_or_default();
         let (aes_key, aes_iv) = message_keys(&self.auth_key, &msg_key, 0);
-        ige_encrypt(&aes_key, &aes_iv, &mut plaintext)?;
-        let mut payload =
-            Vec::with_capacity(AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES + plaintext.len());
-        payload.extend_from_slice(&self.auth_key.id().to_le_bytes());
-        payload.extend_from_slice(&msg_key);
-        payload.extend_from_slice(&plaintext);
+        ige_encrypt(&aes_key, &aes_iv, &mut payload[header..])?;
+        payload[..AUTH_KEY_ID_BYTES].copy_from_slice(&self.auth_key.id().to_le_bytes());
+        payload[AUTH_KEY_ID_BYTES..header].copy_from_slice(&msg_key);
         self.remember(msg_id, seq_no, body);
         Ok(payload)
     }
@@ -451,21 +467,37 @@ impl Session {
         if payload[..AUTH_KEY_ID_BYTES] != self.auth_key.id().to_le_bytes() {
             return Err(SessionError::WrongKey);
         }
-        let msg_key = &payload[AUTH_KEY_ID_BYTES..AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES];
-        let mut plaintext = payload[AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES..].to_vec();
-        if plaintext.len() % 16 != 0 {
+        let msg_key: [u8; MESSAGE_KEY_BYTES] = payload
+            [AUTH_KEY_ID_BYTES..AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES]
+            .try_into()
+            .unwrap_or_default();
+        let ciphertext = &payload[AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES..];
+        if ciphertext.len() % 16 != 0 {
             return Err(SessionError::InvalidLength);
         }
+        let mut plaintext = std::mem::take(&mut self.scratch);
+        plaintext.clear();
+        plaintext.extend_from_slice(ciphertext);
+        let outcome = self.decode_plaintext(&mut plaintext, &msg_key);
+        self.scratch = plaintext;
+        outcome
+    }
+
+    fn decode_plaintext(
+        &mut self,
+        plaintext: &mut [u8],
+        msg_key: &[u8; MESSAGE_KEY_BYTES],
+    ) -> Result<Vec<Incoming>, SessionError> {
         let (aes_key, aes_iv) = message_keys(&self.auth_key, msg_key, SERVER_TO_CLIENT_OFFSET);
-        ige_decrypt(&aes_key, &aes_iv, &mut plaintext)?;
+        ige_decrypt(&aes_key, &aes_iv, plaintext)?;
         let digest = sha256_pair(
             &self.auth_key.as_bytes()[88 + SERVER_TO_CLIENT_OFFSET..120 + SERVER_TO_CLIENT_OFFSET],
-            &plaintext,
+            plaintext,
         );
         if digest[8..24] != *msg_key {
             return Err(SessionError::InvalidMessageKey);
         }
-        let mut reader = TlReader::new(&plaintext, plaintext.len(), 1);
+        let mut reader = TlReader::new(plaintext, plaintext.len(), 1);
         let salt = reader.read_i64()?;
         let session_id = reader.read_i64()?;
         let msg_id = reader.read_i64()?;
@@ -489,6 +521,9 @@ impl Session {
             return Err(SessionError::ForeignSession);
         }
         if msg_id & 1 != 1 {
+            return Err(SessionError::InvalidMessageId);
+        }
+        if self.time_hint != 0 && !crate::recovery::message_id_in_window(msg_id, self.time_hint) {
             return Err(SessionError::InvalidMessageId);
         }
         if self.seen.iter().any(|seen| *seen == msg_id) {
@@ -575,6 +610,15 @@ impl Session {
                     };
                     incoming.push(Incoming::RpcResult { request_id, body });
                 }
+                Ok(())
+            }
+            crate::service_messages::MSGS_STATE_INFO => {
+                let request_id = reader.read_i64()?;
+                let statuses = reader.read_str()?.as_bytes().to_vec();
+                incoming.push(Incoming::StateInfo {
+                    request_id,
+                    statuses,
+                });
                 Ok(())
             }
             MSGS_ACK => {

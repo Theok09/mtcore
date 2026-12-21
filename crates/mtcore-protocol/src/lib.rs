@@ -14,19 +14,23 @@ mod salt;
 mod sequence;
 mod service_messages;
 mod session;
+mod state;
 mod tracking;
 mod unencrypted;
 
 pub use ack::AckQueue;
 pub use auth::{
     AuthKey, Handshake, HandshakeError, HandshakeMode, HandshakeState, Outcome,
-    bind_auth_key_inner, decrypt_bind_message, encrypt_bind_message,
+    bind_auth_key_inner, decrypt_bind_message, encrypt_bind_message, legacy_message_keys,
 };
 pub use container::{ContainerEntry, container_message_id, read_container, write_container};
 pub use engine::{Engine, EngineError, EngineState};
 pub use gzip::{DEFAULT_DECOMPRESSED_LIMIT, GzipError, decompress};
 pub use message::{Incoming, Message};
-pub use recovery::{BadMessageAction, action_for, flood_wait_seconds, is_recoverable};
+pub use recovery::{
+    BadMessageAction, MAX_FUTURE_SECONDS, MAX_PAST_SECONDS, action_for, flood_wait_seconds,
+    is_recoverable, message_id_in_window, server_message_time,
+};
 pub use salt::{FutureSalt, SaltBook};
 pub use sequence::MessageSequence;
 pub use service_messages::{
@@ -34,7 +38,11 @@ pub use service_messages::{
     NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, ServiceKind,
     UPDATE_SHORT, UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG, VECTOR, classify,
 };
-pub use session::{Session, SessionError, SessionState};
+pub use session::{Session, SessionError, SessionState, session_message_keys};
+pub use state::{
+    MAX_STATE_IDS, MessageStatus, StateError, StateInfo, msg_resend_req, msgs_state_req,
+    parse_state_info,
+};
 pub use tracking::{MessageLifecycle, MessageTracker};
 pub use unencrypted::{UnencryptedError, UnencryptedMessage};
 

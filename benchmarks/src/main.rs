@@ -84,13 +84,14 @@ const SERVER_KEY_OFFSET: usize = 8;
 
 fn server_keys(auth_key: &mtcore_protocol::AuthKey, msg_key: &[u8]) -> ([u8; 32], [u8; 32]) {
     let key = auth_key.as_bytes();
-    let mut first_input = Vec::with_capacity(36);
+    let mut first_input = Vec::with_capacity(48);
     first_input.extend_from_slice(msg_key);
-    first_input.extend_from_slice(&key[SERVER_KEY_OFFSET..SERVER_KEY_OFFSET + 36]);
+    first_input.extend_from_slice(&key[SERVER_KEY_OFFSET..SERVER_KEY_OFFSET + 32]);
     let first = sha256(&first_input);
-    let mut second_input = Vec::with_capacity(36);
-    second_input.extend_from_slice(&key[40 + SERVER_KEY_OFFSET..76 + SERVER_KEY_OFFSET]);
+    let mut second_input = Vec::with_capacity(48);
+    second_input.extend_from_slice(&key[32 + SERVER_KEY_OFFSET..48 + SERVER_KEY_OFFSET]);
     second_input.extend_from_slice(msg_key);
+    second_input.extend_from_slice(&key[48 + SERVER_KEY_OFFSET..64 + SERVER_KEY_OFFSET]);
     let second = sha256(&second_input);
     let mut aes_key = [0u8; 32];
     aes_key[..8].copy_from_slice(&first[..8]);
@@ -303,16 +304,18 @@ fn main() {
     );
     drop(sessions);
 
+    let mut seal_session = Session::new(auth_key.clone(), 7, 11).expect("session");
     measure_allocations("session seal allocations", 2_000, || {
-        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
-        let (sealed, _) = session
+        let (sealed, _) = seal_session
             .encode_single(&body, true, 1_783_000_000, &mut random)
             .expect("encode");
         std::hint::black_box(sealed);
     });
+    let mut open_session = Session::new(auth_key.clone(), 7, 11).expect("session");
+    let mut payload_index = 0usize;
     measure_allocations("session open allocations", 2_000, || {
-        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
-        std::hint::black_box(session.decode(&payloads[0]).is_err());
+        payload_index = (payload_index + 1) % payloads.len();
+        std::hint::black_box(open_session.decode(&payloads[payload_index]).is_ok());
     });
     measure_allocations("schema decode allocations", 2_000, || {
         std::hint::black_box(schema.decode(&dc_options).expect("decode"));

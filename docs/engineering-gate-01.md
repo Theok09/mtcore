@@ -32,6 +32,21 @@ The ten items below were added after the first pass. Status is what the tests pr
 | Network chaos testing | done | Loopback tests inject a duplicated response (ignored, session continues), a corrupted response (typed `InvalidMessageKey`, session survives) and a lost response (resent under the same id). Latency jitter and frame reordering across containers are not simulated. |
 | TDLib differential benchmark | blocked | No API credentials and no TDLib build. The plan, including the parts that need no login (wire-level comparison of the official auth-key sample), is in [benchmarks/tdlib/README.md](../benchmarks/tdlib/README.md). |
 
+## Gate 03 — protocol conformance
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Independent MTProto 1.0/2.0 vectors | done | `docs/vectors/generate.py` derives keys and IGE ciphertext in Python on top of `openssl` AES-ECB, completely independently of the Rust code, and writes `docs/vectors/mtproto-vectors.json`. `crates/mtcore-protocol/tests/vectors.rs` checks the 2.0 `msg_key`, both AES derivations, both legacy derivations and the IGE ciphertext against it. Writing the vectors found two real bugs that internal round trips could not: the legacy (1.0) hash inputs used the wrong key slice lengths, and the legacy derivation ignored the client/server offset byte. |
+| `msgs_state_req` / `msgs_state_info` | done | `mtcore-protocol/src/state.rs` builds the request, parses the info payload and decodes the per-message status byte with its flag bits (`acknowledged`, `processing`, `answered`, `needs_resend`). The session dispatches `msgs_state_info` as `Incoming::StateInfo`, and `MtProtoClient::query_message_state` correlates it. |
+| `msg_resend_req` | done | `state::msg_resend_req` builds the query and `MtProtoClient::request_resend` sends it; the re-sent messages arrive as ordinary inbound messages, so no extra parsing path is needed. |
+| Replay and duplicate-execution protection | partial | The session keeps a 64-entry replay window, rejects server messages whose `msg_id` falls outside 300 seconds in the past or 30 seconds in the future (`recovery::message_id_in_window`), and the client ignores duplicate results. A request that times out is no longer re-sent blindly: the client asks `msgs_state_req` first and re-sends with a new `msg_id` only when the server reports it missing, or keeps waiting when the server confirms receipt. Both branches have loopback tests. What is still missing is a hard guarantee that a duplicate answer can never be delivered twice when the caller retries the same body. |
+| Deterministic jitter, reorder and disconnect simulation | missing | The simulator is deterministic but has no chaos knobs yet. |
+| True concurrent RPC engine | partial | `invoke_batch` packs several queries into one container and correlates out-of-order answers, but independent in-flight requests still share one blocking read loop. |
+| Bounded memory and backpressure | partial | Queues are bounded (tracker 256, outbox 64, pending acks 8192, update queue 64, container 1024) and the buffer layer enforces a shared budget, but the client has no explicit backpressure error when the caller issues more concurrent work than the bounds allow. |
+| Zero-copy and buffer reuse | partial | Sealing now builds one buffer in place (3 allocations per message, 481 bytes) and opening decrypts into a session-owned scratch buffer (2 allocations, 296 bytes). The schema decoder still allocates one value tree per message; a borrowed decode path would need a lifetime-parameterised value type. Latency targets of one microsecond are not met: three SHA-256 computations dominate and the `sha2` crate has no runtime-detected backend on aarch64. |
+| Live authentication and media | blocked | No `api_id`/`api_hash` and no test number, so no live `auth.sendCode`, no live upload and no live `help.getConfig`. |
+| TDLib differential benchmark | blocked | See `benchmarks/tdlib/README.md`. |
+
 ## Benchmark units this repository reports
 
 | Metric | Unit | Reported by |

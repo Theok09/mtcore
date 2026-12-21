@@ -711,24 +711,32 @@ pub fn bind_auth_key_inner(
     writer.into_vec()
 }
 
-fn legacy_keys(permanent_key: &AuthKey, msg_key: &[u8; 16]) -> ([u8; 32], [u8; 32]) {
+pub fn legacy_message_keys(
+    permanent_key: &AuthKey,
+    msg_key: &[u8; 16],
+    offset: usize,
+) -> ([u8; 32], [u8; 32]) {
+    legacy_keys(permanent_key, msg_key, offset)
+}
+
+fn legacy_keys(permanent_key: &AuthKey, msg_key: &[u8; 16], offset: usize) -> ([u8; 32], [u8; 32]) {
     let key = permanent_key.as_bytes();
     let mut first = Vec::with_capacity(48);
     first.extend_from_slice(msg_key);
-    first.extend_from_slice(&key[..32]);
+    first.extend_from_slice(&key[offset..offset + 32]);
     let sha_a = sha1(&first);
     let mut second = Vec::with_capacity(48);
-    second.extend_from_slice(&key[32..48]);
+    second.extend_from_slice(&key[32 + offset..48 + offset]);
     second.extend_from_slice(msg_key);
-    second.extend_from_slice(&key[48..64]);
+    second.extend_from_slice(&key[48 + offset..64 + offset]);
     let sha_b = sha1(&second);
     let mut third = Vec::with_capacity(48);
-    third.extend_from_slice(&key[64..96]);
+    third.extend_from_slice(&key[64 + offset..96 + offset]);
     third.extend_from_slice(msg_key);
     let sha_c = sha1(&third);
     let mut fourth = Vec::with_capacity(48);
     fourth.extend_from_slice(msg_key);
-    fourth.extend_from_slice(&key[96..128]);
+    fourth.extend_from_slice(&key[96 + offset..128 + offset]);
     let sha_d = sha1(&fourth);
     let mut aes_key = [0u8; 32];
     aes_key[..8].copy_from_slice(&sha_a[..8]);
@@ -764,7 +772,7 @@ pub fn encrypt_bind_message(
         plaintext.resize(start + (16 - remainder), 0);
         random.fill(&mut plaintext[start..])?;
     }
-    let (aes_key, aes_iv) = legacy_keys(permanent_key, &msg_key);
+    let (aes_key, aes_iv) = legacy_keys(permanent_key, &msg_key, 0);
     ige_encrypt(&aes_key, &aes_iv, &mut plaintext)?;
     let mut output = Vec::with_capacity(AUTH_KEY_ID_BYTES + 16 + plaintext.len());
     output.extend_from_slice(&permanent_key.id().to_le_bytes());
@@ -787,7 +795,7 @@ pub fn decrypt_bind_message(
         .try_into()
         .unwrap_or_default();
     let mut plaintext = payload[AUTH_KEY_ID_BYTES + 16..].to_vec();
-    let (aes_key, aes_iv) = legacy_keys(permanent_key, &msg_key);
+    let (aes_key, aes_iv) = legacy_keys(permanent_key, &msg_key, 0);
     ige_decrypt(&aes_key, &aes_iv, &mut plaintext)?;
     let msg_id = i64::from_le_bytes(
         plaintext[16..24]
