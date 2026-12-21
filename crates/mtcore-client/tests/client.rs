@@ -1615,3 +1615,128 @@ fn a_disconnect_during_transmission_is_recovered_on_a_new_connection() {
     assert_eq!(response, vec![9, 9, 9, 9]);
     assert_eq!(handle.join().expect("server"), 1);
 }
+
+#[test]
+fn the_byte_budget_refuses_work_before_the_memory_is_spent() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (mut server, _) = {
+            let (stream, _) = listener.accept().expect("accept");
+            (mock_server(stream, 0x35, 7).handshake(), ())
+        };
+        while let Some(messages) = server.expect_requests_ok() {
+            let mut answered = 0;
+            for message in messages {
+                server.send_encrypted(&rpc_result(message.msg_id, &[1, 1, 1, 1]), true);
+                answered += 1;
+            }
+            if answered == 0 {
+                break;
+            }
+        }
+    });
+    let client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 3)).expect("connect");
+    let engine = ConcurrentClient::start_with_budget(client, 8, 64).expect("engine");
+    assert!(engine.is_ready(32));
+    let first = engine
+        .submit(vec![7u8; 32], true, Duration::from_secs(5))
+        .expect("first");
+    assert_eq!(engine.queued_bytes(), 32);
+    assert!(engine.is_ready(32));
+    let _second = engine
+        .submit(vec![7u8; 32], true, Duration::from_secs(5))
+        .expect("second");
+    assert_eq!(engine.queued_bytes(), 64);
+    assert!(!engine.is_ready(1));
+    assert_eq!(engine.available_bytes(), 0);
+    match engine.submit(vec![7u8; 8], true, Duration::from_secs(5)) {
+        Err(ClientError::Overloaded) => {}
+        other => panic!("expected overload, got {:?}", other.is_ok()),
+    }
+    assert_eq!(first.wait().expect("first body"), vec![1, 1, 1, 1]);
+    for _ in 0..200 {
+        if engine.queued_bytes() < 64 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(engine.available_bytes() > 0);
+    handle.join().expect("server");
+}
+
+#[test]
+fn a_cancelled_request_never_reaches_the_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut server = mock_server(stream, 0x36, 8).handshake();
+        let mut seen = 0usize;
+        while let Some(messages) = server.expect_requests_ok() {
+            for message in messages {
+                if u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0xc0de_c0de {
+                    seen += 1;
+                }
+                server.send_encrypted(&rpc_result(message.msg_id, &[3, 3, 3, 3]), true);
+            }
+        }
+        seen
+    });
+    let client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 3)).expect("connect");
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let pending = engine
+        .submit(vec![0xde, 0xc0, 0xde, 0xc0], true, Duration::from_secs(2))
+        .expect("submit");
+    pending.cancel();
+    assert!(matches!(pending.wait(), Err(ClientError::Cancelled)));
+    let request = engine
+        .submit(vec![0xaa, 0xbb, 0xcc, 0xdd], true, Duration::from_secs(2))
+        .expect("second submit");
+    assert_eq!(request.wait().expect("second body"), vec![3, 3, 3, 3]);
+    drop(engine);
+    assert_eq!(handle.join().expect("server"), 0);
+}
+
+#[test]
+fn queued_requests_share_one_container() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut server = mock_server(stream, 0x37, 9).handshake();
+        let mut largest = 0usize;
+        let mut total = 0usize;
+        while let Some(messages) = server.expect_requests_ok() {
+            largest = largest.max(messages.len());
+            for message in messages {
+                total += 1;
+                server.send_encrypted(&rpc_result(message.msg_id, &[4, 4, 4, 4]), true);
+            }
+            if total >= 4 {
+                break;
+            }
+        }
+        (largest, total)
+    });
+    let client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 3)).expect("connect");
+    let engine = ConcurrentClient::start(client, 8).expect("engine");
+    let mut pending = Vec::new();
+    for index in 0..4u8 {
+        pending.push(
+            engine
+                .submit(vec![index, 0xd0, 0x00, 0x00], true, Duration::from_secs(5))
+                .expect("submit"),
+        );
+    }
+    for entry in pending {
+        assert_eq!(entry.wait().expect("body"), vec![4, 4, 4, 4]);
+    }
+    drop(engine);
+    let (largest, total) = handle.join().expect("server");
+    assert_eq!(total, 4);
+    assert!(largest >= 2, "the batch held {largest} messages");
+}

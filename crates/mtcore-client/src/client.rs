@@ -46,6 +46,7 @@ pub enum ClientError {
     Migration { dc: i32 },
     RetriesExhausted,
     Unconfirmed { message_id: i64 },
+    Cancelled,
     Overloaded,
     Aborted { reason: String },
     Closed,
@@ -73,6 +74,7 @@ impl std::fmt::Display for ClientError {
                 write!(formatter, "the account must migrate to data center {dc}")
             }
             Self::RetriesExhausted => formatter.write_str("request retries were exhausted"),
+            Self::Cancelled => formatter.write_str("the request was cancelled"),
             Self::Unconfirmed { message_id } => write!(
                 formatter,
                 "the server never confirmed whether it received message {message_id}"
@@ -837,6 +839,20 @@ impl MtProtoClient {
     ) -> Result<(Vec<u8>, i64), ClientError> {
         self.engine
             .encode(body, content_related, at, &mut self.random)
+            .map_err(ClientError::Engine)
+    }
+
+    pub(crate) fn encode_container(
+        &mut self,
+        bodies: &[(Vec<u8>, bool)],
+        at: i64,
+    ) -> Result<(Vec<u8>, Vec<i64>), ClientError> {
+        let messages: Vec<mtcore_protocol::Message<'_>> = bodies
+            .iter()
+            .map(|(body, content_related)| mtcore_protocol::Message::new(body, *content_related))
+            .collect();
+        self.engine
+            .encode_batch(&messages, at, &mut self.random)
             .map_err(ClientError::Engine)
     }
 

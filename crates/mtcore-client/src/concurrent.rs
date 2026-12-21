@@ -2,12 +2,13 @@ use crate::client::{ClientError, MtProtoClient};
 use mtcore_protocol::Incoming;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const READ_SLICE: Duration = Duration::from_millis(20);
+const BATCH_LIMIT: usize = 64;
 
 pub enum Outcome {
     Body(Vec<u8>),
@@ -19,39 +20,73 @@ struct Command {
     content_related: bool,
     timeout: Duration,
     reply: Sender<Outcome>,
+    cancelled: Arc<AtomicBool>,
 }
 
 struct Waiting {
     reply: Sender<Outcome>,
     deadline: Instant,
+    bytes: usize,
 }
 
 pub struct ConcurrentClient {
     commands: Option<Sender<Command>>,
     capacity: Arc<AtomicUsize>,
+    bytes: Arc<AtomicUsize>,
     max_in_flight: usize,
+    max_bytes: usize,
     worker: Option<JoinHandle<()>>,
 }
 
 impl ConcurrentClient {
-    pub fn start(mut client: MtProtoClient, max_in_flight: usize) -> Result<Self, ClientError> {
-        if max_in_flight == 0 {
+    pub fn start(client: MtProtoClient, max_in_flight: usize) -> Result<Self, ClientError> {
+        Self::start_with_budget(client, max_in_flight, usize::MAX)
+    }
+
+    pub fn start_with_budget(
+        mut client: MtProtoClient,
+        max_in_flight: usize,
+        max_bytes: usize,
+    ) -> Result<Self, ClientError> {
+        if max_in_flight == 0 || max_bytes == 0 {
             return Err(ClientError::Unsupported);
         }
         client.set_read_timeout(READ_SLICE)?;
         let (sender, receiver) = mpsc::channel();
         let capacity = Arc::new(AtomicUsize::new(0));
+        let bytes = Arc::new(AtomicUsize::new(0));
         let worker_capacity = Arc::clone(&capacity);
+        let worker_bytes = Arc::clone(&bytes);
         let worker = thread::Builder::new()
             .name("mtcore-inflight".to_string())
-            .spawn(move || run(client, receiver, worker_capacity))
+            .spawn(move || run(client, receiver, worker_capacity, worker_bytes))
             .map_err(|_| ClientError::Unsupported)?;
         Ok(Self {
             commands: Some(sender),
             capacity,
+            bytes,
             max_in_flight,
+            max_bytes,
             worker: Some(worker),
         })
+    }
+
+    pub fn available_bytes(&self) -> usize {
+        self.max_bytes
+            .saturating_sub(self.bytes.load(Ordering::SeqCst))
+    }
+
+    pub fn available_requests(&self) -> usize {
+        self.max_in_flight
+            .saturating_sub(self.capacity.load(Ordering::SeqCst))
+    }
+
+    pub fn queued_bytes(&self) -> usize {
+        self.bytes.load(Ordering::SeqCst)
+    }
+
+    pub fn is_ready(&self, body_bytes: usize) -> bool {
+        self.available_requests() > 0 && self.available_bytes() >= body_bytes
     }
 
     pub fn submit(
@@ -60,15 +95,18 @@ impl ConcurrentClient {
         content_related: bool,
         timeout: Duration,
     ) -> Result<Pending, ClientError> {
-        if !self.reserve() {
+        let reserved = body.len();
+        if !self.reserve(reserved) {
             return Err(ClientError::Overloaded);
         }
         let (reply, receiver) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
         let command = Command {
             body,
             content_related,
             timeout,
             reply,
+            cancelled: Arc::clone(&cancelled),
         };
         let sender = match &self.commands {
             Some(sender) => sender,
@@ -78,10 +116,13 @@ impl ConcurrentClient {
             }
         };
         if sender.send(command).is_err() {
-            self.capacity.fetch_sub(1, Ordering::SeqCst);
+            self.release(reserved);
             return Err(ClientError::Closed);
         }
-        Ok(Pending { receiver })
+        Ok(Pending {
+            receiver,
+            cancelled,
+        })
     }
 
     pub fn in_flight(&self) -> usize {
@@ -95,7 +136,7 @@ impl ConcurrentClient {
         }
     }
 
-    fn reserve(&self) -> bool {
+    fn reserve(&self, bytes: usize) -> bool {
         let mut current = self.capacity.load(Ordering::SeqCst);
         loop {
             if current >= self.max_in_flight {
@@ -107,9 +148,32 @@ impl ConcurrentClient {
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+        let mut current = self.bytes.load(Ordering::SeqCst);
+        loop {
+            if current.saturating_add(bytes) > self.max_bytes {
+                self.capacity.fetch_sub(1, Ordering::SeqCst);
+                return false;
+            }
+            match self.bytes.compare_exchange(
+                current,
+                current + bytes,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
                 Ok(_) => return true,
                 Err(actual) => current = actual,
             }
+        }
+    }
+
+    fn release(&self, bytes: usize) {
+        self.capacity.fetch_sub(1, Ordering::SeqCst);
+        if bytes > 0 {
+            self.bytes.fetch_sub(bytes, Ordering::SeqCst);
         }
     }
 }
@@ -122,6 +186,7 @@ impl Drop for ConcurrentClient {
 
 pub struct Pending {
     receiver: Receiver<Outcome>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Pending {
@@ -131,6 +196,10 @@ impl Pending {
             Ok(Outcome::Failed(error)) => Err(error),
             Err(_) => Err(ClientError::Closed),
         }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
     }
 
     pub fn try_wait(&self) -> Option<Result<Vec<u8>, ClientError>> {
@@ -147,25 +216,48 @@ struct InFlight {
     commands: Receiver<Command>,
     waiting: HashMap<i64, Waiting>,
     capacity: Arc<AtomicUsize>,
+    bytes: Arc<AtomicUsize>,
 }
 
-fn run(mut client: MtProtoClient, commands: Receiver<Command>, capacity: Arc<AtomicUsize>) {
+fn run(
+    mut client: MtProtoClient,
+    commands: Receiver<Command>,
+    capacity: Arc<AtomicUsize>,
+    bytes: Arc<AtomicUsize>,
+) {
     let mut state = InFlight {
         commands,
         waiting: HashMap::new(),
         capacity,
+        bytes,
     };
     let mut closing = false;
+    let mut batch: Vec<Command> = Vec::with_capacity(BATCH_LIMIT);
     loop {
         loop {
-            match state.commands.try_recv() {
-                Ok(command) => dispatch(&mut client, &mut state, command),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    closing = true;
-                    break;
+            batch.clear();
+            let mut disconnected = false;
+            while batch.len() < BATCH_LIMIT {
+                match state.commands.try_recv() {
+                    Ok(command) => batch.push(command),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
             }
+            if !batch.is_empty() {
+                dispatch_batch(&mut client, &mut state, &mut batch);
+            }
+            if disconnected {
+                closing = true;
+                break;
+            }
+            if batch.capacity() == BATCH_LIMIT && batch.len() == BATCH_LIMIT {
+                continue;
+            }
+            break;
         }
         expire(&mut client, &mut state);
         if closing && state.waiting.is_empty() {
@@ -174,7 +266,17 @@ fn run(mut client: MtProtoClient, commands: Receiver<Command>, capacity: Arc<Ato
         }
         if state.waiting.is_empty() && !closing {
             match state.commands.recv_timeout(READ_SLICE) {
-                Ok(command) => dispatch(&mut client, &mut state, command),
+                Ok(command) => {
+                    batch.clear();
+                    batch.push(command);
+                    while batch.len() < BATCH_LIMIT {
+                        match state.commands.try_recv() {
+                            Ok(command) => batch.push(command),
+                            Err(_) => break,
+                        }
+                    }
+                    dispatch_batch(&mut client, &mut state, &mut batch);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => closing = true,
             }
@@ -197,29 +299,95 @@ fn run(mut client: MtProtoClient, commands: Receiver<Command>, capacity: Arc<Ato
     }
 }
 
-fn dispatch(client: &mut MtProtoClient, state: &mut InFlight, command: Command) {
+fn dispatch_batch(client: &mut MtProtoClient, state: &mut InFlight, batch: &mut Vec<Command>) {
+    for index in (0..batch.len()).rev() {
+        if batch[index].cancelled.load(Ordering::SeqCst) {
+            let command = batch.swap_remove(index);
+            state.release(command.body.len());
+            let _ = command.reply.send(Outcome::Failed(ClientError::Cancelled));
+        }
+    }
+    if batch.is_empty() {
+        return;
+    }
     let now = client.now();
-    let encoded = client.encode(&command.body, command.content_related, now);
-    let (payload, message_id) = match encoded {
+    if batch.len() == 1 {
+        dispatch_one(client, state, &batch[0], now);
+        return;
+    }
+    let bodies: Vec<(Vec<u8>, bool)> = batch
+        .iter()
+        .map(|command| (command.body.clone(), command.content_related))
+        .collect();
+    match client.encode_container(&bodies, now) {
+        Ok((payload, ids)) if ids.len() == batch.len() => {
+            if client.send_payload(&payload).is_err() {
+                for command in batch.iter() {
+                    state.release(command.body.len());
+                    let _ = command.reply.send(Outcome::Failed(ClientError::Closed));
+                }
+                return;
+            }
+            for (command, message_id) in batch.iter().zip(ids) {
+                state.waiting.insert(
+                    message_id,
+                    Waiting {
+                        reply: command.reply.clone(),
+                        deadline: Instant::now() + command.timeout,
+                        bytes: command.body.len(),
+                    },
+                );
+            }
+        }
+        Ok(_) => {
+            for command in batch.iter() {
+                dispatch_one(client, state, command, now);
+            }
+        }
+        Err(error) => {
+            let reason = error.to_string();
+            for command in batch.iter() {
+                state.release(command.body.len());
+                let _ = command.reply.send(Outcome::Failed(ClientError::Aborted {
+                    reason: reason.clone(),
+                }));
+            }
+        }
+    }
+}
+
+fn dispatch_one(client: &mut MtProtoClient, state: &mut InFlight, command: &Command, at: i64) {
+    let bytes = command.body.len();
+    let (payload, message_id) = match client.encode(&command.body, command.content_related, at) {
         Ok(encoded) => encoded,
         Err(error) => {
-            state.capacity.fetch_sub(1, Ordering::SeqCst);
+            state.release(bytes);
             let _ = command.reply.send(Outcome::Failed(error));
             return;
         }
     };
     if let Err(error) = client.send_payload(&payload) {
-        state.capacity.fetch_sub(1, Ordering::SeqCst);
+        state.release(bytes);
         let _ = command.reply.send(Outcome::Failed(error));
         return;
     }
     state.waiting.insert(
         message_id,
         Waiting {
-            reply: command.reply,
+            reply: command.reply.clone(),
             deadline: Instant::now() + command.timeout,
+            bytes,
         },
     );
+}
+
+impl InFlight {
+    fn release(&self, bytes: usize) {
+        self.capacity.fetch_sub(1, Ordering::SeqCst);
+        if bytes > 0 {
+            self.bytes.fetch_sub(bytes, Ordering::SeqCst);
+        }
+    }
 }
 
 fn route(client: &mut MtProtoClient, state: &mut InFlight, incoming: Incoming) {
@@ -266,7 +434,7 @@ fn route(client: &mut MtProtoClient, state: &mut InFlight, incoming: Incoming) {
 
 fn settle(client: &mut MtProtoClient, state: &mut InFlight, message_id: i64, outcome: Outcome) {
     if let Some(entry) = state.waiting.remove(&message_id) {
-        state.capacity.fetch_sub(1, Ordering::SeqCst);
+        state.release(entry.bytes);
         let _ = client.acknowledge(message_id);
         if entry.reply.send(outcome).is_err() {
             client.expire(message_id);
@@ -284,7 +452,7 @@ fn expire(client: &mut MtProtoClient, state: &mut InFlight) {
         .collect();
     for id in expired {
         if let Some(entry) = state.waiting.remove(&id) {
-            state.capacity.fetch_sub(1, Ordering::SeqCst);
+            state.release(entry.bytes);
             client.expire(id);
             let _ = entry.reply.send(Outcome::Failed(ClientError::Timeout));
         }
@@ -296,7 +464,7 @@ fn fail_all(state: &mut InFlight, error: ClientError) {
     let ids: Vec<i64> = state.waiting.keys().copied().collect();
     for id in ids {
         if let Some(entry) = state.waiting.remove(&id) {
-            state.capacity.fetch_sub(1, Ordering::SeqCst);
+            state.release(entry.bytes);
             let _ = entry.reply.send(Outcome::Failed(ClientError::Aborted {
                 reason: reason.clone(),
             }));
