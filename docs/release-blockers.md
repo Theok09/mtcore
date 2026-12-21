@@ -23,6 +23,15 @@ Closed:
   exhausted outbox and a mid-flight disconnect each recover without a duplicate
   execution.
 
+Release gates:
+
+| gate | requires |
+| --- | --- |
+| alpha | every closed row below with a regression test, `SECURITY.md` accurate, reproducible benchmark commands, and no known duplicate-execution or memory-bound defect |
+| beta | alpha plus a live account running login, two-factor, temporary-key binding and media, and DC migration observed |
+| release candidate | beta plus an independent review of the concurrency and recovery paths and a clean 24 hour run |
+| stable | release candidate plus the seven day soak and cross-platform CI on Linux, macOS, Windows and both architectures |
+
 Closed in this phase, with the evidence next to them:
 
 - Concurrent multi-RPC recovery across a disconnect:
@@ -39,6 +48,11 @@ Closed in this phase, with the evidence next to them:
   plus the `RetryScheduler` unit tests for growth, jitter and the ceiling.
 - Invalid plaintext never reaches dispatch:
   `a_rejected_frame_never_reaches_the_dispatcher`.
+- Session persistence: `mtcore-client/src/persistence.rs` with eight unit tests
+  covering round trip, flipped byte, truncation, unknown version, foreign bytes, a
+  missing file, 0600 permissions and atomic replacement.
+- A million-request run and a concurrency sweep from 8 to 1024 requests in flight,
+  recorded in `docs/benchmarks.md`.
 
 Open and blocking:
 

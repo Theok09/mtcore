@@ -26,10 +26,15 @@ impl std::fmt::Display for PersistError {
             Self::Io(error) => write!(formatter, "persistence I/O failure: {error}"),
             Self::Corrupt => formatter.write_str("the stored session is not a known session file"),
             Self::UnsupportedVersion(version) => {
-                write!(formatter, "the stored session uses unsupported version {version}")
+                write!(
+                    formatter,
+                    "the stored session uses unsupported version {version}"
+                )
             }
             Self::BadChecksum => formatter.write_str("the stored session fails its checksum"),
-            Self::ShortWrite => formatter.write_str("the stored session could not be written whole"),
+            Self::ShortWrite => {
+                formatter.write_str("the stored session could not be written whole")
+            }
         }
     }
 }
@@ -93,24 +98,13 @@ pub fn decode(bytes: &[u8]) -> Result<ResumeState, PersistError> {
     };
     let session_id = take_i64(&mut position);
     let salt = take_i64(&mut position);
-    let seq_no = u32::from_le_bytes(
-        body[position..position + 4]
-            .try_into()
-            .unwrap_or_default(),
-    );
+    let seq_no = u32::from_le_bytes(body[position..position + 4].try_into().unwrap_or_default());
     position += 4;
     let last_msg_id = take_i64(&mut position);
-    let dc = i32::from_le_bytes(
-        body[position..position + 4]
-            .try_into()
-            .unwrap_or_default(),
-    );
+    let dc = i32::from_le_bytes(body[position..position + 4].try_into().unwrap_or_default());
     position += 4;
-    let server_time = i32::from_le_bytes(
-        body[position..position + 4]
-            .try_into()
-            .unwrap_or_default(),
-    );
+    let server_time =
+        i32::from_le_bytes(body[position..position + 4].try_into().unwrap_or_default());
     Ok(ResumeState {
         auth_key,
         session: SessionState {
@@ -240,7 +234,10 @@ mod tests {
 
     #[test]
     fn foreign_bytes_are_rejected() {
-        assert!(matches!(decode(b"not a session file at all"), Err(PersistError::Corrupt)));
+        assert!(matches!(
+            decode(b"not a session file at all"),
+            Err(PersistError::Corrupt)
+        ));
     }
 
     #[test]
@@ -257,7 +254,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).expect("metadata").permissions().mode();
+            let mode = std::fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o077, 0, "mode {mode:o}");
         }
         let _ = std::fs::remove_file(&path);

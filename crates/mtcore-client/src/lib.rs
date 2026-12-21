@@ -16,7 +16,6 @@ pub use binding::{BindError, BindRequest, build_bind_request};
 pub use client::{ClientError, MtProtoClient};
 pub use concurrent::{ConcurrentClient, Pending};
 pub use config::{ClientConfig, ResumeState};
-pub use persistence::{PersistError, load_or_none, save};
 pub use dc::{Config, ConfigError, DcOption, parse_config, parse_dc_options};
 pub use login::{
     CodeDelivery, LoginError, PasswordParameters, SentCode, check_password_request,
@@ -24,6 +23,7 @@ pub use login::{
     sign_in_request,
 };
 pub use media::{MediaError, MediaScheduler, UploadPlan, UploadRequest};
+pub use persistence::{PersistError, load_or_none, save};
 pub use rpc::{InitConnection, migration_target, wrap_query};
 pub use scheduler::{FloodWait, RetryScheduler};
 pub use updates::{
