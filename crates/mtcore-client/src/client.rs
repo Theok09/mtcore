@@ -1,6 +1,6 @@
 use crate::dc::{Config, ConfigError, parse_config};
 use crate::rpc::{InitConnection, migration_target, wrap_query};
-use crate::scheduler::RetryScheduler;
+use crate::scheduler::{FloodWait, RetryScheduler};
 use crate::updates::UpdateQueue;
 use mtcore_crypto::{CryptoError, RandomSource, RsaPublicKey, SeededRandom, SystemRandom};
 use mtcore_framing::{Item, Transport};
@@ -8,8 +8,8 @@ use mtcore_network::{NetworkError, TcpTransport};
 use mtcore_protocol::{
     AuthKey, DifferenceSummary, Handshake, HandshakeError, HandshakeMode, Incoming, Outcome,
     Session, SessionError, SessionState, UnencryptedError, UnencryptedMessage, UpdateError,
-    UpdateState, check_password_request, get_difference_request, get_state_request, parse_state,
-    send_code_request, sign_in_request, summarize_difference,
+    UpdateState, check_password_request, flood_wait_seconds, get_difference_request,
+    get_state_request, parse_state, send_code_request, sign_in_request, summarize_difference,
 };
 use mtcore_schema::Schema;
 use mtcore_storage::{StoredSession, seal};
@@ -18,7 +18,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PING: u32 = 0x7abe_77ec;
-const GET_CONFIG: u32 = 0xc4f9_186b;
+const GET_CONFIG: u32 = mtcore_protocol::generated::ids::HELP_GET_CONFIG;
 const PONG: u32 = 0x3477_73c5;
 
 #[derive(Debug)]
@@ -31,6 +31,7 @@ pub enum ClientError {
     Update(UpdateError),
     Config(ConfigError),
     Rpc { code: i32, message: String },
+    FloodWait { seconds: i64 },
     Timeout,
     BadMessage { message_id: i64, code: i32 },
     Migration { dc: i32 },
@@ -50,6 +51,9 @@ impl std::fmt::Display for ClientError {
             Self::Update(error) => write!(formatter, "update handling failure: {error}"),
             Self::Config(error) => write!(formatter, "config parsing failure: {error}"),
             Self::Rpc { code, message } => write!(formatter, "RPC error {code}: {message}"),
+            Self::FloodWait { seconds } => {
+                write!(formatter, "the server asked for a {seconds} second wait")
+            }
             Self::Timeout => formatter.write_str("timed out waiting for a response"),
             Self::Migration { dc } => {
                 write!(formatter, "the account must migrate to data center {dc}")
@@ -121,6 +125,7 @@ pub struct ClientConfig {
     pub obfuscate: bool,
     pub temporary_key_expiry: Option<i32>,
     pub max_attempts: u32,
+    pub max_flood_wait: Duration,
     pub resume: Option<ResumeState>,
 }
 
@@ -134,6 +139,7 @@ pub struct MtProtoClient {
     updates: UpdateQueue,
     random: SeededRandom,
     max_attempts: u32,
+    max_flood_wait: Duration,
     dc: i32,
     mode: HandshakeMode,
     closed: bool,
@@ -180,6 +186,7 @@ impl MtProtoClient {
                 random: SeededRandom::from_system()
                     .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
                 max_attempts,
+                max_flood_wait: config.max_flood_wait,
                 dc: resume.dc,
                 mode: HandshakeMode::Permanent,
                 closed: false,
@@ -246,6 +253,7 @@ impl MtProtoClient {
             random: SeededRandom::from_system()
                 .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
             max_attempts,
+            max_flood_wait: config.max_flood_wait,
             dc: config.dc,
             mode: handshake.mode(),
             closed: false,
@@ -425,8 +433,13 @@ impl MtProtoClient {
             return Err(ClientError::Closed);
         }
         let mut scheduler = RetryScheduler::new(self.max_attempts);
+        let mut flood = FloodWait::default();
+        let mut pause = None;
         loop {
             scheduler.begin_attempt();
+            if let Some(duration) = pause.take() {
+                std::thread::sleep(duration);
+            }
             let shifted = self.now_with_shift(scheduler.clock_shift());
             let (payload, request_id) =
                 self.session
@@ -455,6 +468,17 @@ impl MtProtoClient {
                         } if id == request_id => {
                             if let Some(dc) = migration_target(&message) {
                                 return Err(ClientError::Migration { dc });
+                            }
+                            if let Some(seconds) = flood_wait_seconds(&message) {
+                                if !flood.on_error(seconds)
+                                    || Duration::from_secs(seconds as u64) > self.max_flood_wait
+                                {
+                                    return Err(ClientError::FloodWait { seconds });
+                                }
+                                scheduler.exempt();
+                                pause = flood.duration();
+                                resend = true;
+                                break;
                             }
                             return Err(ClientError::Rpc { code, message });
                         }

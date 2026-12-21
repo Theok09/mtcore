@@ -13,7 +13,7 @@ This workspace separates binary TL, transport framing, resource-limited bufferin
 - `mtcore-schema` depends on `mtcore-types`; it parses the vendored TL schema and decodes TL bytes into a typed tree, with no I/O and no cryptography.
 - `mtcore-mtproto` depends on `mtcore-crypto`, `mtcore-schema`, `mtcore-tl` and `mtcore-types`; it holds the handshake and encrypted session and performs no I/O.
 - `mtcore-network` adds `mtcore-mtproto`, `mtcore-schema` and owns sockets, the system clock and blocking reads.
-- `mtcore-sim` depends on `mtcore-types`, `mtcore-framing` and `mtcore-buffer`, and holds the connection lifecycle kernel in `lifecycle.rs`. Core crates never depend on the simulator or the network adapter. `mtcore-client` is the only crate that combines a transport with the protocol.
+- `mtcore-sim` depends on `mtcore-types`, `mtcore-framing` and `mtcore-buffer`, and holds the connection lifecycle kernel in `lifecycle.rs`. Core crates never depend on the simulator or the network adapter. `mtcore-client` is the only crate that combines a transport with the protocol. `benchmarks` and `tests` sit outside the library crates: the first reports costs, the second exercises several crates together. `tools/inspector` and `tools/schema-compiler` are binaries that read the vendored schema and are not dependencies of anything.
 
 ## Build configuration
 

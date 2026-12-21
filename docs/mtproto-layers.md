@@ -91,6 +91,25 @@ Sources: https://core.telegram.org/mtproto/auth_key, https://core.telegram.org/m
 - `gzip_packed` bodies are decompressed in both positions where they occur: as a whole message body and as an `rpc_result` result. Decompression is bounded by `Session::set_decompressed_limit` (default 1 MiB) and a corrupt, truncated or oversized stream is a typed decode failure rather than a panic.
 - `MtProtoClient` keeps a bounded retry loop: a read timeout, `bad_msg_notification` for the in-flight `msg_id`, or `bad_server_salt` for it cause the request body to be re-encoded with a fresh `msg_id` after adopting a corrected salt or clock offset. Clock offsets move by one second on codes 16 and 17. Exhausting `max_attempts` returns `ClientError::RetriesExhausted`. Unacknowledged resend via `msgs_state_req`, `rpc_drop_answer` and `destroy_session` is still absent.
 
+## Session internals
+
+`mtcore-protocol/src/session.rs` holds the cryptography and the framing of one message. Everything else moved into modules that can be tested in isolation:
+
+- `message.rs` defines the outgoing `Message` and the incoming `Incoming` variants, so a caller sees one enum per service message.
+- `sequence.rs` owns the message-id counter and the sequence number. `next_message_id` keeps ids a multiple of four and strictly above the newest one, while `sequence_number` pairs even numbers with service messages and odd numbers with content. `adopt_container` raises the floor to a container id.
+- `salt.rs` owns the current salt in `SaltBook` and the `FutureSalt` window, including `newest_valid`, which picks the freshest future salt valid at a given server time.
+- `ack.rs` owns the pending-acknowledgement set: `AckQueue` deduplicates ids, refuses to grow past its limit and hands the batch to the encoder.
+- `container.rs` reads and writes `msg_container`: `read_container` returns borrowed entries so the dispatcher never copies a child body, and `container_message_id` computes the container id from the largest child.
+- `recovery.rs` classifies `bad_msg_notification` codes into `Resend`, `ResendWithClockShift(±1)` and `Fatal`, and parses `FLOOD_WAIT_n`/`SLOWMODE_WAIT_n` out of an RPC error.
+
+`target/generated.rs` (committed as `crates/mtcore-protocol/src/generated.rs`) is produced by `tools/schema-compiler` from the vendored schema and holds one `u32` constant per constructor and method. Hand-written identifiers in the client (`help.getConfig`, the three `upload.*` queries) now come from that table, and `crates/mtcore-protocol/tests/generated.rs` checks a sample against the registry so a stale table fails the suite.
+
+## Flood waits and media
+
+A `FLOOD_WAIT_n` error no longer reaches the caller as a generic RPC failure. `MtProtoClient` parses it, and when the requested wait is within `ClientConfig::max_flood_wait` it sleeps for that long, does not consume a retry attempt, and resends the same request; otherwise it returns `ClientError::FloodWait { seconds }` so the caller decides. Two loopback tests cover both branches, including the one-second wait and the resent request.
+
+`mtcore_client::media` plans a file upload: `UploadPlan` splits a byte length into `upload.saveFilePart` or `upload.saveBigFilePart` parts, `MediaScheduler::next_request` yields the next part body to pass to `MtProtoClient::invoke`, and `acknowledge` retries a failed part up to three times before reporting `MediaError::RetriesExhausted`. `get_file_request` builds a download query with an `inputFileLocation`. The scheduler is deliberate about one thing: it lets a caller interleave media parts with ordinary requests, because the transport is a single blocking connection (see [ADR 0003](adr/0003-synchronous-blocking-io.md)).
+
 ## Update state and gaps
 
 `get_state_request`, `get_difference_request`, `parse_state`, `is_updates_too_long` and the `difference_is_*` helpers cover the transport-independent parts of gap recovery, and `MtProtoClient::request_update_state`/`request_difference` invoke them. `summarize_difference` decodes `updates.difference`, `updates.differenceSlice` and `updates.differenceTooLong` through the schema decoder into a `DifferenceSummary`: the resulting `updates.state` (or the `intermediate_state` of a slice), the number of new and encrypted messages, the name of every other update, and the `pts` of each update that carries one. `MtProtoClient::request_difference_summary` returns that summary instead of raw bytes. The caller still owns the decision to apply, buffer or discard the payload; the summary makes a gap observable by comparing the highest update `pts` with the state `pts` and the local state. A content-related `updatesTooLong` or `new_session_created` remains the automatic gap signal, and an unapplied gap leaves the local `pts` behind the server's.

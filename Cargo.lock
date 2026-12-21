@@ -146,6 +146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtcore-benchmarks"
+version = "0.1.0"
+dependencies = [
+ "mtcore-crypto",
+ "mtcore-protocol",
+ "mtcore-schema",
+]
+
+[[package]]
 name = "mtcore-buffer"
 version = "0.1.0"
 dependencies = [
@@ -196,6 +205,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtcore-integration-tests"
+version = "0.1.0"
+dependencies = [
+ "mtcore-client",
+ "mtcore-crypto",
+ "mtcore-protocol",
+ "mtcore-schema",
+ "mtcore-storage",
+ "mtcore-types",
+]
+
+[[package]]
 name = "mtcore-network"
 version = "0.1.0"
 dependencies = [
@@ -222,6 +243,13 @@ name = "mtcore-schema"
 version = "0.1.0"
 dependencies = [
  "mtcore-types",
+]
+
+[[package]]
+name = "mtcore-schema-compiler"
+version = "0.1.0"
+dependencies = [
+ "mtcore-schema",
 ]
 
 [[package]]

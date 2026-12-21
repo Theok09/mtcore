@@ -285,6 +285,7 @@ fn handshake_session_and_rpc_over_tcp() {
         obfuscate: false,
         temporary_key_expiry: None,
         max_attempts: 3,
+        max_flood_wait: std::time::Duration::from_secs(0),
         resume: None,
     })
     .expect("connect");
@@ -335,8 +336,8 @@ fn rpc_errors_surface_to_the_caller() {
         let requests = server.expect_requests();
         let mut error = Vec::new();
         error.extend_from_slice(&0x2144_ca19u32.to_le_bytes());
-        error.extend_from_slice(&(-400i32).to_le_bytes());
-        error.extend_from_slice(&tl_bytes(b"FLOOD_WAIT_5"));
+        error.extend_from_slice(&401i32.to_le_bytes());
+        error.extend_from_slice(&tl_bytes(b"AUTH_KEY_INVALID"));
         server.send_encrypted(&rpc_result(requests[0].msg_id, &error), true);
     });
     let mut client = MtProtoClient::connect(ClientConfig {
@@ -354,17 +355,121 @@ fn rpc_errors_surface_to_the_caller() {
             .ok()
             .and_then(|value| value.parse::<i32>().ok()),
         max_attempts: 3,
+        max_flood_wait: std::time::Duration::from_secs(0),
         resume: None,
     })
     .expect("connect");
     let result = client.invoke(&[1, 2, 3, 4]);
     match result {
         Err(ClientError::Rpc { code, message }) => {
-            assert_eq!(code, -400);
-            assert_eq!(message, "FLOOD_WAIT_5");
+            assert_eq!(code, 401);
+            assert_eq!(message, "AUTH_KEY_INVALID");
         }
         other => panic!("unexpected result: {other:?}"),
     }
+    handle.join().expect("server");
+}
+
+fn config_with_flood_wait(address: std::net::SocketAddr, max_flood_wait: Duration) -> ClientConfig {
+    ClientConfig {
+        address,
+        dc: 2,
+        test: true,
+        transport: Transport::Intermediate,
+        limits: ResourceLimits::default(),
+        budget: MemoryBudget::new(8 * 1024 * 1024),
+        timeout: Duration::from_secs(10),
+        server_keys: vec![fixture_key()],
+        session_id: None,
+        obfuscate: false,
+        temporary_key_expiry: None,
+        max_attempts: 3,
+        max_flood_wait,
+        resume: None,
+    }
+}
+
+fn rpc_error_body(code: i32, text: &[u8]) -> Vec<u8> {
+    let mut error = Vec::new();
+    error.extend_from_slice(&0x2144_ca19u32.to_le_bytes());
+    error.extend_from_slice(&code.to_le_bytes());
+    error.extend_from_slice(&tl_bytes(text));
+    error
+}
+
+#[test]
+fn flood_wait_errors_are_reported_when_the_budget_is_zero() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [0x22; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: 1_783_001_185_000_000_001,
+            seq_no: 0,
+            random: FixedRandom(4),
+        };
+        let mut server = server.handshake();
+        let requests = server.expect_requests();
+        let error = rpc_error_body(420, b"FLOOD_WAIT_5");
+        server.send_encrypted(&rpc_result(requests[0].msg_id, &error), true);
+    });
+    let mut client =
+        MtProtoClient::connect(config_with_flood_wait(address, Duration::from_secs(0)))
+            .expect("connect");
+    match client.invoke(&[1, 2, 3, 4]) {
+        Err(ClientError::FloodWait { seconds }) => assert_eq!(seconds, 5),
+        other => panic!("unexpected result: {other:?}"),
+    }
+    handle.join().expect("server");
+}
+
+#[test]
+fn flood_waits_are_awaited_and_the_request_is_resent() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [0x23; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: 1_783_001_185_000_000_001,
+            seq_no: 0,
+            random: FixedRandom(5),
+        };
+        let mut server = server.handshake();
+        let first = server.expect_requests();
+        let error = rpc_error_body(420, b"FLOOD_WAIT_1");
+        server.send_encrypted(&rpc_result(first[0].msg_id, &error), true);
+        let second = server.expect_requests();
+        let resent = second
+            .iter()
+            .find(|message| message.body.ends_with(&[1, 2, 3, 4]))
+            .expect("the rejected request is resent");
+        server.send_encrypted(&rpc_result(resent.msg_id, &[9, 9, 9, 9]), true);
+    });
+    let mut client =
+        MtProtoClient::connect(config_with_flood_wait(address, Duration::from_secs(5)))
+            .expect("connect");
+    let started = std::time::Instant::now();
+    let response = client.invoke(&[1, 2, 3, 4]).expect("response");
+    assert_eq!(response, vec![9, 9, 9, 9]);
+    assert!(started.elapsed() >= Duration::from_millis(900));
     handle.join().expect("server");
 }
 
@@ -439,6 +544,7 @@ fn retries_after_a_rejected_message() {
         obfuscate: false,
         temporary_key_expiry: None,
         max_attempts: 3,
+        max_flood_wait: std::time::Duration::from_secs(0),
         resume: None,
     })
     .expect("connect");
@@ -474,7 +580,7 @@ fn surfaces_migration_errors_and_gzip_results() {
         let request = requests.last().unwrap();
         let mut error = Vec::new();
         error.extend_from_slice(&0x2144_ca19u32.to_le_bytes());
-        error.extend_from_slice(&(-400i32).to_le_bytes());
+        error.extend_from_slice(&401i32.to_le_bytes());
         error.extend_from_slice(&tl_bytes(b"PHONE_MIGRATE_2"));
         server.send_encrypted(&rpc_result(request.msg_id, &error), true);
         let requests = server.expect_requests();
@@ -497,6 +603,7 @@ fn surfaces_migration_errors_and_gzip_results() {
         obfuscate: false,
         temporary_key_expiry: None,
         max_attempts: 2,
+        max_flood_wait: std::time::Duration::from_secs(0),
         resume: None,
     })
     .expect("connect");
@@ -547,6 +654,7 @@ fn resumes_a_saved_session_without_a_handshake() {
         obfuscate: false,
         temporary_key_expiry: None,
         max_attempts: 2,
+        max_flood_wait: std::time::Duration::from_secs(0),
         resume: None,
     };
     let mut client = MtProtoClient::connect(config()).expect("connect");

@@ -11,3 +11,6 @@ mtcore-crypto = { version = "0.1.0", path = "../mtcore-crypto" }
 mtcore-schema = { version = "0.1.0", path = "../mtcore-schema" }
 mtcore-tl = { version = "0.1.0", path = "../mtcore-tl" }
 mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
+
+[dev-dependencies]
+mtcore-schema = { version = "0.1.0", path = "../mtcore-schema" }

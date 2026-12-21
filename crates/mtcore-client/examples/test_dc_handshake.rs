@@ -36,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .and_then(|value| value.parse::<i32>().ok()),
         max_attempts: 3,
+        max_flood_wait: std::time::Duration::from_secs(0),
         resume: None,
     })
     .map_err(|error| format!("handshake failed: {error}"))?;

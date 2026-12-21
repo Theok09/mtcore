@@ -1,9 +1,14 @@
+use crate::ack::AckQueue;
 use crate::auth::AuthKey;
+use crate::container;
 use crate::gzip::{self, DEFAULT_DECOMPRESSED_LIMIT};
+use crate::message::{Entry, Incoming, Message};
+use crate::salt::{FutureSalt, SaltBook};
+use crate::sequence::MessageSequence;
 use crate::tl::{
     BAD_MSG_NOTIFICATION, BAD_SERVER_SALT, FUTURE_SALTS, GZIP_PACKED, MSG_CONTAINER, MSGS_ACK,
     NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, UPDATE_SHORT,
-    UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG, VECTOR,
+    UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG,
 };
 use crate::{
     AUTH_KEY_ID_BYTES, MAX_CONTAINER_MESSAGES, MAX_PADDING_BYTES, MESSAGE_KEY_BYTES,
@@ -15,7 +20,6 @@ use std::collections::VecDeque;
 
 const SERVER_TO_CLIENT_OFFSET: usize = 8;
 const REPLAY_WINDOW: usize = 64;
-const MAX_PENDING_ACKS: usize = 8192;
 const SESSION_STATE_BYTES: usize = 28;
 const FUTURE_SALT: u32 = 0x0949_d9dc;
 const PADDING_STEP_BYTES: usize = 16;
@@ -110,116 +114,16 @@ impl SessionState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FutureSalt {
-    pub valid_since: i32,
-    pub valid_until: i32,
-    pub salt: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Incoming {
-    RpcResult {
-        request_id: i64,
-        body: Vec<u8>,
-    },
-    RpcError {
-        request_id: i64,
-        code: i32,
-        message: String,
-    },
-    Update {
-        body: Vec<u8>,
-    },
-    Pong {
-        ping_id: i64,
-        message_id: i64,
-    },
-    Ping {
-        ping_id: i64,
-        message_id: i64,
-    },
-    NewSession {
-        first_message_id: i64,
-        unique_id: i64,
-        salt: i64,
-    },
-    FutureSalts {
-        request_id: i64,
-        now: i32,
-        salts: Vec<FutureSalt>,
-    },
-    Acknowledged {
-        message_ids: Vec<i64>,
-    },
-    BadServerSalt {
-        bad_message_id: i64,
-        error_code: i32,
-        new_salt: i64,
-    },
-    BadMessage {
-        bad_message_id: i64,
-        error_code: i32,
-    },
-    Compressed {
-        constructor: u32,
-    },
-    Unsupported {
-        constructor: u32,
-        body: Vec<u8>,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Message<'a> {
-    pub body: &'a [u8],
-    pub content_related: bool,
-}
-
-impl<'a> Message<'a> {
-    pub fn new(body: &'a [u8], content_related: bool) -> Self {
-        Self {
-            body,
-            content_related,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct Entry {
-    msg_id: i64,
-    seq_no: i32,
-    body: Vec<u8>,
-}
-
 #[derive(Debug)]
 pub struct Session {
     auth_key: AuthKey,
     session_id: i64,
-    salt: i64,
-    seq_no: u32,
-    last_msg_id: i64,
+    sequence: MessageSequence,
+    salt: SaltBook,
     last_server_msg_id: i64,
-    message_counter: i64,
-    pending_acks: Vec<i64>,
+    pending_acks: AckQueue,
     seen: VecDeque<i64>,
     decompressed_limit: usize,
-}
-
-fn read_vector_count(reader: &mut TlReader<'_>, maximum: usize) -> Result<usize, SessionError> {
-    let first = reader.read_u32()?;
-    let count = if first == VECTOR {
-        reader.read_vector_len(false)?
-    } else {
-        if first > i32::MAX as u32 {
-            return Err(SessionError::InvalidLength);
-        }
-        first as usize
-    };
-    if count > maximum {
-        return Err(SessionError::TooManyMessages);
-    }
-    Ok(count)
 }
 
 fn message_keys(auth_key: &AuthKey, msg_key: &[u8], offset: usize) -> ([u8; 32], [u8; 32]) {
@@ -264,12 +168,10 @@ impl Session {
         Ok(Self {
             auth_key,
             session_id,
-            salt,
-            seq_no: 0,
-            last_msg_id: 0,
+            sequence: MessageSequence::default(),
+            salt: SaltBook::new(salt),
             last_server_msg_id: 0,
-            message_counter: 0,
-            pending_acks: Vec::new(),
+            pending_acks: AckQueue::default(),
             seen: VecDeque::with_capacity(REPLAY_WINDOW),
             decompressed_limit: DEFAULT_DECOMPRESSED_LIMIT,
         })
@@ -277,17 +179,16 @@ impl Session {
 
     pub fn with_state(auth_key: AuthKey, state: SessionState) -> Result<Self, SessionError> {
         let mut session = Self::new(auth_key, state.session_id, state.salt)?;
-        session.seq_no = state.seq_no;
-        session.last_msg_id = state.last_msg_id;
+        session.sequence = MessageSequence::new(state.seq_no, state.last_msg_id);
         Ok(session)
     }
 
     pub fn state(&self) -> SessionState {
         SessionState {
             session_id: self.session_id,
-            salt: self.salt,
-            seq_no: self.seq_no,
-            last_msg_id: self.last_msg_id,
+            salt: self.salt.current(),
+            seq_no: self.sequence.sequence(),
+            last_msg_id: self.sequence.last_message_id(),
         }
     }
 
@@ -300,7 +201,7 @@ impl Session {
     }
 
     pub fn salt(&self) -> i64 {
-        self.salt
+        self.salt.current()
     }
 
     pub fn set_decompressed_limit(&mut self, limit: usize) {
@@ -312,14 +213,11 @@ impl Session {
     }
 
     pub fn set_salt(&mut self, salt: i64) {
-        self.salt = salt;
+        self.salt.adopt(salt);
     }
 
     pub fn acknowledge(&mut self, msg_id: i64) {
-        if self.pending_acks.len() >= MAX_PENDING_ACKS || self.pending_acks.contains(&msg_id) {
-            return;
-        }
-        self.pending_acks.push(msg_id);
+        self.pending_acks.acknowledge(msg_id);
     }
 
     pub fn pending_ack_count(&self) -> usize {
@@ -327,28 +225,18 @@ impl Session {
     }
 
     pub fn next_message_id(&mut self, unix_time: i64) -> i64 {
-        self.message_counter = self.message_counter.wrapping_add(1);
-        let candidate = (unix_time << 32).wrapping_add(self.message_counter.wrapping_mul(4));
-        let candidate = candidate.max(self.last_msg_id.wrapping_add(4)) & !3;
-        self.last_msg_id = candidate;
-        candidate
+        self.sequence.next_message_id(unix_time)
     }
 
     fn sequence_number(&mut self, content_related: bool) -> i32 {
-        let base = self.seq_no.wrapping_mul(2);
-        if content_related {
-            self.seq_no = self.seq_no.wrapping_add(1);
-            base.wrapping_add(1) as i32
-        } else {
-            base as i32
-        }
+        self.sequence.sequence_number(content_related)
     }
 
     fn ack_entry(&mut self, unix_time: i64) -> Result<Option<Entry>, SessionError> {
         if self.pending_acks.is_empty() {
             return Ok(None);
         }
-        let ids = std::mem::take(&mut self.pending_acks);
+        let ids = self.pending_acks.take_all();
         let mut writer = TlWriter::new(16 + ids.len() * 8);
         writer.write_u32(MSGS_ACK)?;
         writer.write_vector_len(ids.len(), false)?;
@@ -424,28 +312,25 @@ impl Session {
             let entry = entries.pop().ok_or(SessionError::InvalidConfiguration)?;
             return self.seal(entry.msg_id, entry.seq_no, &entry.body, random);
         }
-        let container_id = entries
-            .iter()
-            .map(|entry| entry.msg_id)
-            .max()
-            .unwrap_or_default()
-            .wrapping_add(4)
-            & !3;
-        self.last_msg_id = self.last_msg_id.max(container_id);
+        let container_id = container::container_message_id(
+            entries
+                .iter()
+                .map(|entry| entry.msg_id)
+                .max()
+                .unwrap_or_default(),
+        );
+        self.sequence.adopt_container(container_id);
         let container_seq_no = self.sequence_number(false);
-        let limit = entries.iter().fold(16usize, |total, entry| {
-            total.saturating_add(entry.body.len() + 20)
-        });
-        let mut writer = TlWriter::new(limit);
-        writer.write_u32(MSG_CONTAINER)?;
-        writer.write_vector_len(entries.len(), false)?;
-        for entry in &entries {
-            writer.write_i64(entry.msg_id)?;
-            writer.write_i32(entry.seq_no)?;
-            writer.write_i32(entry.body.len() as i32)?;
-            writer.write_raw(&entry.body)?;
-        }
-        self.seal(container_id, container_seq_no, writer.as_slice(), random)
+        let parts = entries
+            .iter()
+            .map(|entry| container::ContainerEntry {
+                msg_id: entry.msg_id,
+                seq_no: entry.seq_no,
+                body: &entry.body,
+            })
+            .collect::<Vec<_>>();
+        let container_body = container::write_container(&parts)?;
+        self.seal(container_id, container_seq_no, &container_body, random)
     }
 
     fn seal(
@@ -458,7 +343,7 @@ impl Session {
         let base = 8 + 8 + 8 + 4 + 4 + body.len();
         let padding = padding_length(base, random)?;
         let mut plaintext = Vec::with_capacity(base + padding);
-        plaintext.extend_from_slice(&self.salt.to_le_bytes());
+        plaintext.extend_from_slice(&self.salt.current().to_le_bytes());
         plaintext.extend_from_slice(&self.session_id.to_le_bytes());
         plaintext.extend_from_slice(&msg_id.to_le_bytes());
         plaintext.extend_from_slice(&seq_no.to_le_bytes());
@@ -539,7 +424,7 @@ impl Session {
             self.seen.pop_front();
         }
         self.seen.push_back(msg_id);
-        let previous_salt = self.salt;
+        let previous_salt = self.salt.current();
         let mut incoming = Vec::new();
         self.dispatch(
             &plaintext[body_start..body_end],
@@ -551,7 +436,7 @@ impl Session {
             self.acknowledge(msg_id);
         }
         if salt != previous_salt {
-            self.salt = salt;
+            self.salt.adopt(salt);
         }
         Ok(incoming)
     }
@@ -570,22 +455,11 @@ impl Session {
         let constructor = reader.read_u32()?;
         match constructor {
             MSG_CONTAINER => {
-                let count = read_vector_count(&mut reader, MAX_CONTAINER_MESSAGES)?;
-                for _ in 0..count {
-                    let inner_id = reader.read_i64()?;
-                    let inner_seq_no = reader.read_i32()?;
-                    let length = reader.read_i32()?;
-                    if length < 0 || length % 4 != 0 {
+                for entry in container::read_container(body, MAX_CONTAINER_MESSAGES)? {
+                    if entry.msg_id >= msg_id {
                         return Err(SessionError::InvalidContainer);
                     }
-                    if inner_id >= msg_id {
-                        return Err(SessionError::InvalidContainer);
-                    }
-                    let inner = reader.read_raw(length as usize)?;
-                    self.dispatch(inner, inner_seq_no, inner_id, incoming)?;
-                }
-                if reader.remaining() != 0 {
-                    return Err(SessionError::InvalidContainer);
+                    self.dispatch(entry.body, entry.seq_no, entry.msg_id, incoming)?;
                 }
                 Ok(())
             }
@@ -627,7 +501,7 @@ impl Session {
                 Ok(())
             }
             MSGS_ACK => {
-                let count = read_vector_count(&mut reader, MAX_CONTAINER_MESSAGES)?;
+                let count = container::read_vector_count(&mut reader, MAX_CONTAINER_MESSAGES)?;
                 let mut message_ids = Vec::with_capacity(count.min(MAX_CONTAINER_MESSAGES));
                 for _ in 0..count {
                     message_ids.push(reader.read_i64()?);
@@ -640,7 +514,7 @@ impl Session {
                 let _bad_seq_no = reader.read_i32()?;
                 let error_code = reader.read_i32()?;
                 let new_salt = reader.read_i64()?;
-                self.salt = new_salt;
+                self.salt.adopt(new_salt);
                 incoming.push(Incoming::BadServerSalt {
                     bad_message_id,
                     error_code,
@@ -662,7 +536,7 @@ impl Session {
                 let first_message_id = reader.read_i64()?;
                 let unique_id = reader.read_i64()?;
                 let salt = reader.read_i64()?;
-                self.salt = salt;
+                self.salt.adopt(salt);
                 incoming.push(Incoming::NewSession {
                     first_message_id,
                     unique_id,
@@ -690,7 +564,7 @@ impl Session {
             FUTURE_SALTS => {
                 let request_id = reader.read_i64()?;
                 let now = reader.read_i32()?;
-                let count = read_vector_count(&mut reader, 64)?;
+                let count = container::read_vector_count(&mut reader, 64)?;
                 let mut salts = Vec::with_capacity(count);
                 for _ in 0..count {
                     let first = reader.read_i32()?;

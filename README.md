@@ -26,6 +26,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo bench --workspace --locked
 cargo run --locked -p mtcore-inspector
+cargo run --release -p mtcore-benchmarks
+cargo run --locked -p mtcore-schema-compiler -- --out crates/mtcore-protocol/src/generated.rs
 cargo run --release -p mtcore-protocol --example session_throughput
 cargo run --locked -p mtcore-client --example test_dc_handshake
 ```

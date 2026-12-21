@@ -1,24 +1,38 @@
 #![forbid(unsafe_code)]
 
+pub mod generated;
+
+mod ack;
 mod auth;
+mod container;
 mod gzip;
 mod login;
+mod message;
+mod recovery;
+mod salt;
+mod sequence;
 mod session;
 mod tl;
 mod unencrypted;
 mod updates;
 
+pub use ack::AckQueue;
 pub use auth::{
     AuthKey, Handshake, HandshakeError, HandshakeMode, HandshakeState, Outcome,
     bind_auth_key_inner, decrypt_bind_message, encrypt_bind_message,
 };
+pub use container::{ContainerEntry, container_message_id, read_container, write_container};
 pub use gzip::{DEFAULT_DECOMPRESSED_LIMIT, GzipError, decompress};
 pub use login::{
     CodeDelivery, LoginError, PasswordParameters, SentCode, check_password_request,
     get_password_request, parse_authorization, parse_password, parse_sent_code, send_code_request,
     sign_in_request,
 };
-pub use session::{FutureSalt, Incoming, Message, Session, SessionError, SessionState};
+pub use message::{Incoming, Message};
+pub use recovery::{BadMessageAction, action_for, flood_wait_seconds, is_recoverable};
+pub use salt::{FutureSalt, SaltBook};
+pub use sequence::MessageSequence;
+pub use session::{Session, SessionError, SessionState};
 pub use tl::{
     BAD_MSG_NOTIFICATION, BAD_SERVER_SALT, FUTURE_SALTS, GZIP_PACKED, MSG_CONTAINER, MSGS_ACK,
     NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, UPDATE_SHORT,
