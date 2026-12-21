@@ -1,6 +1,6 @@
 # mtcore
 
-An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It includes a standalone native TCP transport adapter, but does not implement MTProto authentication, encryption, sessions, RPC, transport obfuscation, or a complete protocol client. APIs and defaults are provisional.
+An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake, encrypted sessions with service messages, and client-side RPC correlation, driven over a native TCP adapter. Transport obfuscation, user login, temporary keys and a complete Telegram client are not implemented. APIs and defaults are provisional.
 
 ## Workspace
 
@@ -9,7 +9,9 @@ An experimental Rust foundation for MTProto, structured as a sans-I/O workspace.
 - `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. No schema or recursive object decoder is implemented.
 - `mtcore-framing`: abridged, intermediate, padded intermediate, and full transport framing, quick-ack recognition, transport errors, and CRC32.
 - `mtcore-protocol`: a deterministic, synchronous connection lifecycle event/action kernel with atomic transitions.
-- `mtcore-network`: a blocking native TCP transport adapter using the core framing and shared logical-byte budget; it does not implement handshake or authentication.
+- `mtcore-crypto`: SHA-1, SHA-256, AES-256 in IGE mode, Telegram `RSA_PAD` public-key encryption, modular exponentiation, primality and 64-bit semiprime factorization.
+- `mtcore-mtproto`: unencrypted message envelopes, the authorization-key handshake state machine, and the encrypted session with service-message and RPC decoding.
+- `mtcore-network`: a blocking native TCP transport adapter using the core framing and shared logical-byte budget, plus `MtProtoClient`, which runs the handshake and encrypted requests over that transport.
 - `mtcore-sim`: deterministic event replay plus a virtual-time simulator with scripted connection outcomes, timer scheduling, bounded queues, and integration with the real framing decoder and bounded buffer.
 
 ## Commands
@@ -19,11 +21,14 @@ cargo test --workspace --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo bench --workspace --locked
+cargo run --locked -p mtcore-network --example test_dc_handshake
 ```
+
+Set `MTCORE_API_ID` to also exercise an API-level query after the handshake; the example otherwise stops at `ping` and `get_future_salts`.
 
 ## Status
 
-Phase 01 is a foundation in progress, not a complete or production-ready phase. Implemented and locally verified: TL primitives and boundary/property tests, framing envelopes and independent CRC fixtures, bounded buffer integration, protocol transition table and tests, virtual-time simulator, benchmark harness, and short fuzz smoke runs. A filtered workspace Miri run, advisory and license checks, and cross-platform CI have passed. Sustained fuzzing and full Telegram interoperability remain unverified. See [acceptance status](specifications/phase-01-acceptance.md), [architecture](specifications/architecture.md), [invariants](specifications/invariants.md), [threat model](specifications/threat-model.md), and [benchmarks](specifications/benchmarks.md). Implementations are not independently audited.
+Phase 01 is a foundation in progress, not a complete or production-ready phase. Implemented and locally verified: TL primitives and boundary/property tests, framing envelopes and independent CRC fixtures, bounded buffer integration, protocol transition table and tests, virtual-time simulator, benchmark harness, and short fuzz smoke runs. The MTProto layers on top of it — authorization-key handshake, MTProto 2.0 sessions, service messages and RPC correlation — are implemented and covered by local tests plus a byte-exact replay of the official handshake sample; see [MTProto layers](specifications/mtproto-layers.md). A filtered workspace Miri run, advisory and license checks, and cross-platform CI have passed. Sustained fuzzing and full Telegram interoperability remain unverified. See [acceptance status](specifications/phase-01-acceptance.md), [architecture](specifications/architecture.md), [invariants](specifications/invariants.md), [threat model](specifications/threat-model.md), and [benchmarks](specifications/benchmarks.md). Implementations are not independently audited.
 
 ## Fuzzing
 
@@ -41,4 +46,4 @@ The project uses the existing `MIT OR Apache-2.0` package license designation. D
 
 A separate, optional [Telethon-based experiment](experiments/telegram-test-dc/README.md) can connect to Telegram test DC 2 and, only when explicitly requested, log in or send a message to the test account itself. It is not integrated with the Rust core.
 
-The native [TCP transport adapter](specifications/network-adapter.md) has loopback tests and a test-DC preamble example. It does not yet drive the protocol engine or complete an MTProto handshake.
+The native [TCP transport adapter](specifications/network-adapter.md) has loopback tests, and `MtProtoClient` completes an authorization-key handshake, encrypted `ping`, and `get_future_salts` against Telegram test DC 2. No user login, persistent session recovery or multi-DC support exists yet.

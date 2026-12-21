@@ -11,7 +11,7 @@ Status: a private source preview can be shared with collaborators who already ha
 
 ## Explicit limitations
 
-- There is no network reactor, handshake, authentication, session, RPC, UI or complete client.
+- There is no network reactor, UI, user login, persistent session recovery or complete client. The authorization-key handshake, encrypted sessions and RPC correlation exist, but only against a live test DC for `ping` and `get_future_salts`; API methods were not verified to succeed.
 - Shared accounting is opt-in. The simulator's script, trace and returned items, retained capacity, caller-owned data and allocation overhead are not globally budgeted. It is not an RSS bound.
 - `max_decode_depth` is not enforced because recursive schema decoding is not implemented.
 - Miri has only passed a filtered workspace run plus focused tests; fuzzing is time-limited, not continuous.

@@ -105,6 +105,18 @@ impl<'a> TlReader<'a> {
         self.pos = next;
         Ok(data)
     }
+    pub fn read_raw(&mut self, length: usize) -> Result<&'a [u8], DecodeError> {
+        let end = self
+            .pos
+            .checked_add(length)
+            .ok_or(DecodeError::LimitExceeded)?;
+        let bytes = self
+            .input
+            .get(self.pos..end)
+            .ok_or(DecodeError::Incomplete)?;
+        self.pos = end;
+        Ok(bytes)
+    }
     pub fn read_str(&mut self) -> Result<&'a str, DecodeError> {
         let start = self.pos;
         let result = self
@@ -206,6 +218,11 @@ impl TlWriter {
     pub fn write_str(&mut self, value: &str) -> Result<(), EncodeError> {
         self.write_bytes(value.as_bytes())
     }
+    pub fn write_raw(&mut self, value: &[u8]) -> Result<(), EncodeError> {
+        self.reserve(value.len())?;
+        self.data.extend_from_slice(value);
+        Ok(())
+    }
     pub fn write_bytes(&mut self, value: &[u8]) -> Result<(), EncodeError> {
         let len = value.len();
         if len > 0xff_ffff {
@@ -302,6 +319,23 @@ mod tests {
             assert_eq!(r.read_bytes().unwrap(), b);
             assert_eq!(r.remaining(), 0);
         }
+    }
+    #[test]
+    fn raw_roundtrip_keeps_fixed_width_values() {
+        let mut writer = TlWriter::new(52);
+        writer.write_raw(&[0xaa; 16]).unwrap();
+        writer.write_u32(0x0c).unwrap();
+        writer.write_raw(&[0xbb; 32]).unwrap();
+        assert_eq!(writer.as_slice().len(), 52);
+        let mut reader = TlReader::new(writer.as_slice(), 1000, 10);
+        assert_eq!(reader.read_raw(16).unwrap(), &[0xaa; 16]);
+        assert_eq!(reader.read_u32().unwrap(), 0x0c);
+        assert_eq!(reader.read_raw(32).unwrap(), &[0xbb; 32]);
+        assert_eq!(reader.remaining(), 0);
+        assert_eq!(reader.read_raw(1), Err(DecodeError::Incomplete));
+        let mut limited = TlWriter::new(4);
+        assert_eq!(limited.write_raw(&[1; 5]), Err(EncodeError::LimitExceeded));
+        assert!(limited.as_slice().is_empty());
     }
     #[test]
     fn incomplete_does_not_consume() {

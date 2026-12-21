@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod client;
+
+pub use client::{ClientConfig, ClientError, InitConnection, MtProtoClient};
+
 use mtcore_buffer::{BufferError, LimitedBuffer};
 use mtcore_framing::{Decode, Decoder, Encoder, FrameError, Item, Transport, client_preamble};
 use mtcore_types::{MemoryBudget, ResourceLimits};

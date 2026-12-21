@@ -1,6 +1,6 @@
 # Architecture
 
-This workspace separates binary TL, transport framing, resource-limited buffering, a synchronous deterministic lifecycle state machine, and a deterministic simulator. The caller owns I/O, feeds events, and handles actions. No core crate performs I/O, reads a clock, sleeps, spawns threads, or requires an async runtime. `#![forbid(unsafe_code)]` applies to workspace crates, not external dependencies; the workspace currently has no external runtime dependencies.
+This workspace separates binary TL, transport framing, resource-limited buffering, a synchronous deterministic lifecycle state machine, a deterministic simulator, and MTProto authentication, session and RPC layers. The caller owns I/O, feeds events, and handles actions. Apart from the network adapter and the system random source, no core crate performs I/O, reads a clock, sleeps, spawns threads, or requires an async runtime. `#![forbid(unsafe_code)]` applies to workspace crates, not external dependencies; cryptography crates are the only external runtime dependencies. The handshake and session contracts are described in [MTProto layers](mtproto-layers.md).
 
 ## Crate boundaries and dependencies
 
@@ -9,7 +9,10 @@ This workspace separates binary TL, transport framing, resource-limited bufferin
 - `mtcore-tl` depends on `mtcore-types` and implements TL primitives.
 - `mtcore-framing` depends on `mtcore-types` for optional shared budgeting and uses `mtcore-buffer` in streaming tests.
 - `mtcore-protocol` depends on `mtcore-types`.
-- `mtcore-sim` depends on `mtcore-types`, `mtcore-protocol`, `mtcore-framing`, and `mtcore-buffer`. Core crates never depend on the simulator.
+- `mtcore-crypto` depends on `aes`, `sha1`, `sha2`, `num-bigint`, `num-traits` and `getrandom`; it is the only crate that performs cryptography and the only core crate with external runtime dependencies.
+- `mtcore-mtproto` depends on `mtcore-crypto`, `mtcore-tl` and `mtcore-types`; it holds the handshake and encrypted session and performs no I/O.
+- `mtcore-network` adds `mtcore-mtproto` and owns sockets, the system clock and blocking reads.
+- `mtcore-sim` depends on `mtcore-types`, `mtcore-protocol`, `mtcore-framing`, and `mtcore-buffer`. Core crates never depend on the simulator or the network adapter.
 
 ## TL codec
 

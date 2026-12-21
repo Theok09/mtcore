@@ -1,0 +1,11 @@
+[package]
+name = "mtcore-mtproto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+mtcore-crypto = { version = "0.1.0", path = "../mtcore-crypto" }
+mtcore-tl = { version = "0.1.0", path = "../mtcore-tl" }
+mtcore-types = { version = "0.1.0", path = "../mtcore-types" }

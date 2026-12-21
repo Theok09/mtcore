@@ -69,6 +69,10 @@ The current change set was verified locally with 77 workspace tests, formatting 
 
 A budget-aware simulator entry point and two cross-component budget tests were added. Miri passed six focused shared-budget tests with the concurrent stress test filtered. The simulator input buffer and action queue can use the shared budget; its trace, scheduler and caller-owned data remain excluded. Packaging the leaf `mtcore-types` crate with `--no-verify` succeeded locally, while offline packaging of `mtcore-sim` could not resolve unpublished internal crates. See `pre-alpha.md`.
 
+## Follow-up: MTProto authentication, session and RPC layers
+
+Phase 01 deliberately stopped below authentication. A later change set adds `mtcore-crypto` (SHA-1, SHA-256, AES-256-IGE, Telegram `RSA_PAD`, modular exponentiation, primality and 64-bit semiprime factorization), `mtcore-mtproto` (unencrypted envelopes, authorization-key handshake, MTProto 2.0 sessions, service messages and RPC decoding) and `MtProtoClient` in `mtcore-network`. The official auth-key sample is replayed byte for byte as a fixture, and a live run against Telegram test DC 2 completed the handshake, a `ping` and `get_future_salts`. This does not change any Phase 01 criterion: transport framing, the lifecycle kernel and the simulator retain their earlier status. See [MTProto layers](mtproto-layers.md). Outstanding gaps that remain: no user login, no temporary keys or PFS, no obfuscation, no `gzip_packed` bodies, no automatic resend or update-gap recovery, and no verification of a successful API method call.
+
 ## Native network adapter
 
 `mtcore-network` is a synchronous TCP adapter outside the core and uses project framing and logical budgets without Telethon. Loopback integration tests cover partial and coalesced frames, malformed length, truncated EOF, and budget exhaustion. A local `cargo run --locked -p mtcore-network --example test_dc_connect` connected to Telegram test DC 2 and sent an abridged preamble. This did not test a server response, handshake, authentication or RPC. See `network-adapter.md`.

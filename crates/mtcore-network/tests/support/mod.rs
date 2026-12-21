@@ -1,0 +1,224 @@
+#![allow(dead_code)]
+
+use mtcore_crypto::{
+    CryptoError, RandomSource, RsaPublicKey, ige_decrypt, ige_encrypt, modpow, sha1, sha256,
+};
+use mtcore_mtproto::AuthKey;
+
+pub const FIXTURE_MODULUS: &str = "91cef4d33b87671734340b7f0c3523207b4313432ee5d48e861590ed36b53324874a3ea9cb0dbebdd87c5e3ce29b510dd67253095240fac0e42dd5e78ae569c0dfc4aed8dbb45e2bc780e3d854169732f5b188dbfe55a36645d4952285f3c70a58d9d580e535e3aaf2929a9a63099fef2995e65bc819288750af81374f4bf5bd69c86923a160c947207a3cb87ff24a9435bf76f13c780f5e05dd26a4ef23621a441ab3e7974e66c5628de9b65029ffa295e8540d0d09e1d5df1de235fab9c63f62000f4651b162af2d74820330fea6e10bb9fe08e41e3547f5f113875312e5896235adaac56c69180876b99ae5597cb63b08176e7d0506cfb4262fc68a38fac9";
+
+pub const FIXTURE_PRIVATE_EXPONENT: &str = "011a12850f1fda925511689dd4ea88e1abb4c9ce39ea40353483b0b4ee3327d80892b1cf082b0a2c3698d8007748ebafa2557a55a972b6c262e70ac5056a6ee6677a7dc4c342456ce8c4cb53fcecafc7518e7e25857241ba19e07da105689e7230523318168355fd5a786ba52b86ecd7ba9578a86c666e4539819e051c3b0b78184b445b800cf527cd2f9c980368d29635c7402e737ec076aa65388ff17df428cec643b94390641fc275c563495d2e38b7dc05b26e6e02aad094ff651824036e71415c3873b7acd6e7eee68b0b6ad7f65fe66a71737c76aca757b73f29292c84b33ee1e043a17f7975181197a7a5e75de509699ed227044bd8b03df022f182f5";
+
+pub const KNOWN_PRIME: &str = "C71CAEB9C6B1C9048E6C522F70F13F73980D40238E3E21C14934D037563D930F48198A0AA7C14058229493D22530F4DBFA336F6E0AC925139543AED44CCE7C3720FD51F69458705AC68CD4FE6B6B13ABDC9746512969328454F18FAF8C595F642477FE96BB2A941D5BCD1D4AC8CC49880708FA9B378E3C4F3A9060BEE67CF9A4A4A695811051907E162753B56B0F6B410DBA74D8A84B2A14B3144E0EF1284754FD17ED950D5965B4B9DD46582DB1178D169C6BC465B0D6FF9CA3928FEF5B9AE4E418FC15E83EBEA0F87FA9FF5EED70050DED2849F47BF959D956850CE929851F0D8115F635B105EE2E4E15D04B2454BF6F4FADF034B10403119CD8E3B92FCC5B";
+
+pub fn hex(input: &str) -> Vec<u8> {
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    assert!(bytes.len() % 2 == 0);
+    let mut output = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        let high = (pair[0] as char).to_digit(16).expect("hex");
+        let low = (pair[1] as char).to_digit(16).expect("hex");
+        output.push((high << 4 | low) as u8);
+    }
+    output
+}
+
+pub fn fixture_key() -> RsaPublicKey {
+    RsaPublicKey::from_modulus_exponent(&hex(FIXTURE_MODULUS), 65537).expect("key")
+}
+
+pub fn fixture_decrypt(target: &[u8]) -> Vec<u8> {
+    let output = modpow(
+        target,
+        &hex(FIXTURE_PRIVATE_EXPONENT),
+        &hex(FIXTURE_MODULUS),
+    )
+    .expect("private operation");
+    let mut fixed = vec![0u8; 256];
+    fixed[256 - output.len()..].copy_from_slice(&output);
+    fixed
+}
+
+pub fn temporary_key(new_nonce: &[u8; 32], server_nonce: &[u8; 16]) -> ([u8; 32], [u8; 32]) {
+    let mut forward = Vec::new();
+    forward.extend_from_slice(new_nonce);
+    forward.extend_from_slice(server_nonce);
+    let mut backward = Vec::new();
+    backward.extend_from_slice(server_nonce);
+    backward.extend_from_slice(new_nonce);
+    let forward_hash = sha1(&forward);
+    let backward_hash = sha1(&backward);
+    let mut key = [0u8; 32];
+    key[..20].copy_from_slice(&forward_hash);
+    key[20..].copy_from_slice(&backward_hash[..12]);
+    let mut doubled = Vec::new();
+    doubled.extend_from_slice(new_nonce);
+    doubled.extend_from_slice(new_nonce);
+    let double_hash = sha1(&doubled);
+    let mut iv = [0u8; 32];
+    iv[..8].copy_from_slice(&backward_hash[12..20]);
+    iv[8..28].copy_from_slice(&double_hash);
+    iv[28..].copy_from_slice(&new_nonce[..4]);
+    (key, iv)
+}
+
+pub fn read_tl_bytes(input: &[u8], position: &mut usize) -> Vec<u8> {
+    let first = input[*position];
+    let (header, length) = if first < 254 {
+        (1usize, usize::from(first))
+    } else {
+        (
+            4usize,
+            usize::from(input[*position + 1])
+                | usize::from(input[*position + 2]) << 8
+                | usize::from(input[*position + 3]) << 16,
+        )
+    };
+    let start = *position + header;
+    let value = input[start..start + length].to_vec();
+    *position = start + length + (4 - (header + length) % 4) % 4;
+    value
+}
+
+pub fn tl_bytes(value: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    if value.len() < 254 {
+        output.push(value.len() as u8);
+    } else {
+        output.push(254);
+        output.push(value.len() as u8);
+        output.push((value.len() >> 8) as u8);
+        output.push((value.len() >> 16) as u8);
+    }
+    output.extend_from_slice(value);
+    while output.len() % 4 != 0 {
+        output.push(0);
+    }
+    output
+}
+
+pub fn pow_mod(base: &[u8], exponent: &[u8], modulus: &[u8]) -> Vec<u8> {
+    let value = modpow(base, exponent, modulus).expect("modular exponentiation");
+    let mut fixed = vec![0u8; 256];
+    fixed[256 - value.len()..].copy_from_slice(&value);
+    fixed
+}
+
+pub fn message_keys(auth_key: &AuthKey, msg_key: &[u8], offset: usize) -> ([u8; 32], [u8; 32]) {
+    let key = auth_key.as_bytes();
+    let mut first_input = Vec::new();
+    first_input.extend_from_slice(msg_key);
+    first_input.extend_from_slice(&key[offset..offset + 36]);
+    let first = sha256(&first_input);
+    let mut second_input = Vec::new();
+    second_input.extend_from_slice(&key[40 + offset..76 + offset]);
+    second_input.extend_from_slice(msg_key);
+    let second = sha256(&second_input);
+    let mut aes_key = [0u8; 32];
+    aes_key[..8].copy_from_slice(&first[..8]);
+    aes_key[8..24].copy_from_slice(&second[8..24]);
+    aes_key[24..].copy_from_slice(&first[24..32]);
+    let mut aes_iv = [0u8; 32];
+    aes_iv[..8].copy_from_slice(&second[..8]);
+    aes_iv[8..24].copy_from_slice(&first[8..24]);
+    aes_iv[24..].copy_from_slice(&second[24..32]);
+    (aes_key, aes_iv)
+}
+
+pub struct ServerMessage {
+    pub msg_id: i64,
+    pub seq_no: i32,
+    pub body: Vec<u8>,
+}
+
+pub fn open_client_payload(auth_key: &AuthKey, payload: &[u8]) -> Vec<ServerMessage> {
+    assert_eq!(&payload[..8], &auth_key.id().to_le_bytes());
+    let msg_key = &payload[8..24];
+    let mut plaintext = payload[24..].to_vec();
+    let (key, iv) = message_keys(auth_key, msg_key, 0);
+    let mut decrypted = plaintext.clone();
+    ige_decrypt(&key, &iv, &mut decrypted).expect("client payload");
+    plaintext = decrypted;
+    let declared = i32::from_le_bytes(plaintext[28..32].try_into().unwrap()) as usize;
+    let body = plaintext[32..32 + declared].to_vec();
+    let msg_id = i64::from_le_bytes(plaintext[16..24].try_into().unwrap());
+    let seq_no = i32::from_le_bytes(plaintext[24..28].try_into().unwrap());
+    if u32::from_le_bytes(body[..4].try_into().unwrap()) != 0x73f1_f8dc {
+        return vec![ServerMessage {
+            msg_id,
+            seq_no,
+            body,
+        }];
+    }
+    let mut position = 4;
+    let following = u32::from_le_bytes(body[position..position + 4].try_into().unwrap());
+    if following == 0x1cb5_c415 {
+        position += 4;
+    }
+    let count = u32::from_le_bytes(body[position..position + 4].try_into().unwrap()) as usize;
+    position += 4;
+    let mut messages = Vec::with_capacity(count);
+    for _ in 0..count {
+        let inner_id = i64::from_le_bytes(body[position..position + 8].try_into().unwrap());
+        let inner_seq = i32::from_le_bytes(body[position + 8..position + 12].try_into().unwrap());
+        let length =
+            i32::from_le_bytes(body[position + 12..position + 16].try_into().unwrap()) as usize;
+        let inner = body[position + 16..position + 16 + length].to_vec();
+        position += 16 + length;
+        messages.push(ServerMessage {
+            msg_id: inner_id,
+            seq_no: inner_seq,
+            body: inner,
+        });
+    }
+    messages
+}
+
+pub fn seal_server_payload(
+    auth_key: &AuthKey,
+    salt: i64,
+    session_id: i64,
+    msg_id: i64,
+    seq_no: i32,
+    body: &[u8],
+    random: &mut dyn RandomSource,
+) -> Vec<u8> {
+    let base = 32 + body.len();
+    let padding = 12 + (16 - (base + 12) % 16) % 16;
+    let mut plaintext = Vec::new();
+    plaintext.extend_from_slice(&salt.to_le_bytes());
+    plaintext.extend_from_slice(&session_id.to_le_bytes());
+    plaintext.extend_from_slice(&msg_id.to_le_bytes());
+    plaintext.extend_from_slice(&seq_no.to_le_bytes());
+    plaintext.extend_from_slice(&(body.len() as i32).to_le_bytes());
+    plaintext.extend_from_slice(body);
+    let start = plaintext.len();
+    plaintext.resize(start + padding, 0);
+    random.fill(&mut plaintext[start..]).expect("padding");
+    let mut key_input = Vec::new();
+    key_input.extend_from_slice(&auth_key.as_bytes()[96..128]);
+    key_input.extend_from_slice(&plaintext);
+    let msg_key: [u8; 16] = sha256(&key_input)[8..24].try_into().unwrap();
+    let (key, iv) = message_keys(auth_key, &msg_key, 8);
+    ige_encrypt(&key, &iv, &mut plaintext).expect("server payload");
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&auth_key.id().to_le_bytes());
+    payload.extend_from_slice(&msg_key);
+    payload.extend_from_slice(&plaintext);
+    payload
+}
+
+pub struct FixedRandom(pub u8);
+
+impl RandomSource for FixedRandom {
+    fn fill(&mut self, bytes: &mut [u8]) -> Result<(), CryptoError> {
+        for byte in bytes.iter_mut() {
+            *byte = self.0;
+            self.0 = self.0.wrapping_add(17);
+        }
+        Ok(())
+    }
+}

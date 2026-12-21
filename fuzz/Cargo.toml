@@ -13,6 +13,8 @@ libfuzzer-sys = "0.4"
 mtcore-tl = { path = "../crates/mtcore-tl" }
 mtcore-framing = { path = "../crates/mtcore-framing" }
 mtcore-protocol = { path = "../crates/mtcore-protocol" }
+mtcore-mtproto = { path = "../crates/mtcore-mtproto" }
+mtcore-crypto = { path = "../crates/mtcore-crypto" }
 mtcore-types = { path = "../crates/mtcore-types" }
 
 [[bin]]
@@ -37,3 +39,17 @@ doc = false
 bench = false
 
 [workspace]
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session"
+path = "fuzz_targets/session.rs"
+test = false
+doc = false
+bench = false

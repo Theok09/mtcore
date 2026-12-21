@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .map_err(|error| format!("connection failed: {error:?}"))?;
     println!("Native Rust TCP transport connected to Telegram test DC 2.");
-    println!("Abridged preamble sent; no handshake or MTProto response was tested.");
+    println!("Abridged preamble sent; see the test_dc_handshake example for a full handshake.");
     drop(transport);
     Ok(())
 }

@@ -1,0 +1,357 @@
+mod support;
+
+use mtcore_crypto::{sha1, sha256};
+use mtcore_framing::Transport;
+use mtcore_mtproto::AuthKey;
+use mtcore_network::{ClientConfig, ClientError, MtProtoClient};
+use mtcore_types::{MemoryBudget, ResourceLimits};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+use support::{
+    FixedRandom, KNOWN_PRIME, fixture_decrypt, fixture_key, hex, open_client_payload, pow_mod,
+    read_tl_bytes, seal_server_payload, temporary_key, tl_bytes,
+};
+
+const GENERATOR: u32 = 3;
+
+struct MockServer {
+    stream: TcpStream,
+    server_nonce: [u8; 16],
+    new_nonce: [u8; 32],
+    auth_key: AuthKey,
+    salt: i64,
+    session_id: i64,
+    msg_id: i64,
+    seq_no: u32,
+    random: FixedRandom,
+}
+
+impl MockServer {
+    fn read_frame(&mut self) -> Vec<u8> {
+        let mut header = [0u8; 4];
+        self.stream.read_exact(&mut header).expect("frame header");
+        let length = u32::from_le_bytes(header) as usize;
+        let mut payload = vec![0u8; length];
+        self.stream.read_exact(&mut payload).expect("frame body");
+        payload
+    }
+
+    fn write_frame(&mut self, payload: &[u8]) {
+        let mut framed = Vec::with_capacity(payload.len() + 4);
+        framed.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        framed.extend_from_slice(payload);
+        self.stream.write_all(&framed).expect("write frame");
+    }
+
+    fn send_unencrypted(&mut self, body: Vec<u8>) {
+        self.msg_id += 4;
+        let mut payload = Vec::with_capacity(20 + body.len());
+        payload.extend_from_slice(&[0u8; 8]);
+        payload.extend_from_slice(&self.msg_id.to_le_bytes());
+        payload.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        payload.extend_from_slice(&body);
+        self.write_frame(&payload);
+    }
+
+    fn handshake(mut self) -> Self {
+        let mut preamble = [0u8; 4];
+        self.stream.read_exact(&mut preamble).expect("preamble");
+        assert_eq!(preamble, [0xee; 4]);
+        let request = self.read_frame();
+        let body = &request[20..];
+        assert_eq!(
+            u32::from_le_bytes(body[..4].try_into().unwrap()),
+            0xbe7e_8ef1
+        );
+        let client_nonce: [u8; 16] = body[4..20].try_into().unwrap();
+        let mut res_pq = Vec::new();
+        res_pq.extend_from_slice(&0x0516_2463u32.to_le_bytes());
+        res_pq.extend_from_slice(&client_nonce);
+        res_pq.extend_from_slice(&self.server_nonce);
+        res_pq.extend_from_slice(&[8, 0x2e, 0x9c, 0xdb, 0x98, 0xc8, 0x0c, 0xda, 0x4b, 0, 0, 0]);
+        res_pq.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
+        res_pq.extend_from_slice(&1u32.to_le_bytes());
+        res_pq.extend_from_slice(&fixture_key().fingerprint().to_le_bytes());
+        self.send_unencrypted(res_pq);
+        let request = self.read_frame();
+        let body = &request[20..];
+        assert_eq!(
+            u32::from_le_bytes(body[..4].try_into().unwrap()),
+            0xd712_e4be
+        );
+        let mut position = 36;
+        let _p = read_tl_bytes(body, &mut position);
+        let _q = read_tl_bytes(body, &mut position);
+        position += 8;
+        let encrypted = read_tl_bytes(body, &mut position);
+        let decrypted = fixture_decrypt(&encrypted);
+        let mask = sha256(&decrypted[32..]);
+        let mut temporary = [0u8; 32];
+        for index in 0..32 {
+            temporary[index] = decrypted[index] ^ mask[index];
+        }
+        let mut inner = decrypted[32..].to_vec();
+        mtcore_crypto::ige_decrypt(&temporary, &[0u8; 32], &mut inner).expect("inner data");
+        let mut padded = vec![0u8; 192];
+        for index in 0..192 {
+            padded[index] = inner[191 - index];
+        }
+        let mut position = 4;
+        let _pq = read_tl_bytes(&padded, &mut position);
+        let _p = read_tl_bytes(&padded, &mut position);
+        let _q = read_tl_bytes(&padded, &mut position);
+        self.new_nonce = padded[position + 32..position + 64].try_into().unwrap();
+        let private = hex("030507090b0d0f11131517191b1d1f21232527292b2d2f31");
+        let prime = hex(KNOWN_PRIME);
+        let g_a = pow_mod(&GENERATOR.to_be_bytes(), &private, &prime);
+        let mut answer = Vec::new();
+        answer.extend_from_slice(&0xb589_0dbau32.to_le_bytes());
+        answer.extend_from_slice(&client_nonce);
+        answer.extend_from_slice(&self.server_nonce);
+        answer.extend_from_slice(&GENERATOR.to_le_bytes());
+        answer.extend_from_slice(&tl_bytes(&prime));
+        answer.extend_from_slice(&tl_bytes(&g_a));
+        answer.extend_from_slice(&1_783_001_185i32.to_le_bytes());
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&sha1(&answer));
+        payload.extend_from_slice(&answer);
+        while payload.len() % 16 != 0 {
+            payload.push(0x33);
+        }
+        let (key, iv) = temporary_key(&self.new_nonce, &self.server_nonce);
+        mtcore_crypto::ige_encrypt(&key, &iv, &mut payload).expect("answer");
+        let mut response = Vec::new();
+        response.extend_from_slice(&0xd0e8_075cu32.to_le_bytes());
+        response.extend_from_slice(&client_nonce);
+        response.extend_from_slice(&self.server_nonce);
+        response.extend_from_slice(&tl_bytes(&payload));
+        self.send_unencrypted(response);
+        let request = self.read_frame();
+        let body = &request[20..];
+        assert_eq!(
+            u32::from_le_bytes(body[..4].try_into().unwrap()),
+            0xf504_5f1f
+        );
+        let mut position = 36;
+        let encrypted = read_tl_bytes(body, &mut position);
+        let (key, iv) = temporary_key(&self.new_nonce, &self.server_nonce);
+        let mut plaintext = encrypted;
+        mtcore_crypto::ige_decrypt(&key, &iv, &mut plaintext).expect("client data");
+        let mut position = 20 + 44;
+        let g_b = read_tl_bytes(&plaintext, &mut position);
+        let auth_key = pow_mod(&g_b, &private, &prime);
+        self.auth_key = AuthKey::new(auth_key.try_into().unwrap());
+        let mut confirmation = Vec::new();
+        confirmation.extend_from_slice(&0x3bcb_f734u32.to_le_bytes());
+        confirmation.extend_from_slice(&client_nonce);
+        confirmation.extend_from_slice(&self.server_nonce);
+        confirmation.extend_from_slice(&self.auth_key.nonce_hash(&self.new_nonce, 1));
+        self.send_unencrypted(confirmation);
+        self.salt = {
+            let mut salt = [0u8; 8];
+            for index in 0..8 {
+                salt[index] = self.new_nonce[index] ^ self.server_nonce[index];
+            }
+            i64::from_le_bytes(salt)
+        };
+        self
+    }
+
+    fn next_seq(&mut self, content_related: bool) -> i32 {
+        let base = self.seq_no * 2;
+        if content_related {
+            self.seq_no += 1;
+            (base + 1) as i32
+        } else {
+            base as i32
+        }
+    }
+
+    fn send_encrypted(&mut self, body: &[u8], content_related: bool) {
+        self.msg_id += 4;
+        let seq_no = self.next_seq(content_related);
+        let payload = seal_server_payload(
+            &self.auth_key,
+            self.salt,
+            self.session_id,
+            self.msg_id,
+            seq_no,
+            body,
+            &mut self.random,
+        );
+        self.write_frame(&payload);
+    }
+
+    fn expect_requests(&mut self) -> Vec<support::ServerMessage> {
+        let payload = self.read_frame();
+        let messages = open_client_payload(&self.auth_key, &payload);
+        self.session_id = {
+            let mut decoded = payload[24..].to_vec();
+            let (key, iv) = support::message_keys(&self.auth_key, &payload[8..24], 0);
+            mtcore_crypto::ige_decrypt(&key, &iv, &mut decoded).expect("decode");
+            i64::from_le_bytes(decoded[8..16].try_into().unwrap())
+        };
+        messages
+    }
+}
+
+fn rpc_result(request_id: i64, result: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&0xf35c_6d01u32.to_le_bytes());
+    body.extend_from_slice(&request_id.to_le_bytes());
+    body.extend_from_slice(result);
+    body
+}
+
+#[test]
+fn handshake_session_and_rpc_over_tcp() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let (done_sender, done_receiver) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [0x5a; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: 1_783_001_185_000_000_001,
+            seq_no: 0,
+            random: FixedRandom(1),
+        };
+        let mut server = server.handshake();
+        done_sender.send(server.auth_key.id()).unwrap();
+        let requests = server.expect_requests();
+        let request = requests
+            .iter()
+            .find(|message| {
+                u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0x1234_5678
+            })
+            .expect("first request");
+        server.send_encrypted(&rpc_result(request.msg_id, &[9, 9, 9, 4]), true);
+        let requests = server.expect_requests();
+        let request = requests
+            .iter()
+            .find(|message| {
+                u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0x7abe_77ec
+            })
+            .expect("ping request");
+        let mut pong = Vec::new();
+        pong.extend_from_slice(&0x3477_73c5u32.to_le_bytes());
+        pong.extend_from_slice(&request.msg_id.to_le_bytes());
+        pong.extend_from_slice(&request.body[4..12]);
+        server.send_encrypted(&pong, true);
+        let mut updates = Vec::new();
+        updates.extend_from_slice(&0x74ae_4240u32.to_le_bytes());
+        updates.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
+        updates.extend_from_slice(&0u32.to_le_bytes());
+        updates.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
+        updates.extend_from_slice(&0u32.to_le_bytes());
+        updates.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
+        updates.extend_from_slice(&0u32.to_le_bytes());
+        updates.extend_from_slice(&1_783_001_186i32.to_le_bytes());
+        updates.extend_from_slice(&7i32.to_le_bytes());
+        server.send_encrypted(&updates, true);
+        let requests = server.expect_requests();
+        let request = requests
+            .iter()
+            .find(|message| {
+                u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0xdead_beef
+            })
+            .expect("third request");
+        server.send_encrypted(&rpc_result(request.msg_id, &[1, 2, 3, 4]), true);
+        server.auth_key
+    });
+    let mut client = MtProtoClient::connect(ClientConfig {
+        address,
+        dc: 2,
+        test: true,
+        transport: Transport::Intermediate,
+        limits: ResourceLimits::default(),
+        budget: MemoryBudget::new(8 * 1024 * 1024),
+        timeout: Duration::from_secs(10),
+        server_keys: vec![fixture_key()],
+        session_id: Some(42),
+    })
+    .expect("connect");
+    let server_key_id = done_receiver.recv().expect("server key");
+    assert_eq!(client.auth_key().id(), server_key_id);
+    assert_eq!(client.session().session_id(), 42);
+    assert_eq!(client.server_time(), 1_783_001_185);
+    let response = client.invoke(&[0x78, 0x56, 0x34, 0x12]).expect("invoke");
+    assert_eq!(response, vec![9, 9, 9, 4]);
+    assert_eq!(client.ping(777).expect("ping"), 777);
+    let follow_up = client
+        .invoke(&[0xef, 0xbe, 0xad, 0xde])
+        .expect("second invoke");
+    assert_eq!(follow_up, vec![1, 2, 3, 4]);
+    let update = client.next_update().expect("queued update");
+    assert_eq!(
+        u32::from_le_bytes(update[..4].try_into().unwrap()),
+        0x74ae_4240
+    );
+    let server_key = handle.join().expect("server task");
+    assert_eq!(
+        client.auth_key().as_bytes().as_slice(),
+        server_key.as_bytes().as_slice()
+    );
+}
+
+#[test]
+fn rpc_errors_surface_to_the_caller() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [0x21; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: 1_783_001_185_000_000_001,
+            seq_no: 0,
+            random: FixedRandom(3),
+        };
+        let mut server = server.handshake();
+        let requests = server.expect_requests();
+        let mut error = Vec::new();
+        error.extend_from_slice(&0x2144_ca19u32.to_le_bytes());
+        error.extend_from_slice(&(-400i32).to_le_bytes());
+        error.extend_from_slice(&tl_bytes(b"FLOOD_WAIT_5"));
+        server.send_encrypted(&rpc_result(requests[0].msg_id, &error), true);
+    });
+    let mut client = MtProtoClient::connect(ClientConfig {
+        address,
+        dc: 2,
+        test: true,
+        transport: Transport::Intermediate,
+        limits: ResourceLimits::default(),
+        budget: MemoryBudget::new(8 * 1024 * 1024),
+        timeout: Duration::from_secs(10),
+        server_keys: vec![fixture_key()],
+        session_id: None,
+    })
+    .expect("connect");
+    let result = client.invoke(&[1, 2, 3, 4]);
+    match result {
+        Err(ClientError::Rpc { code, message }) => {
+            assert_eq!(code, -400);
+            assert_eq!(message, "FLOOD_WAIT_5");
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+    handle.join().expect("server");
+}

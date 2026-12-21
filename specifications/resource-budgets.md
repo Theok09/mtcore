@@ -11,6 +11,7 @@ The implementation offers an opt-in shared logical-byte budget for participating
 | TL writer | Writer constructor's limit | Logical output bytes per writer; retained capacity and data moved to the caller are excluded. |
 | Simulator scheduler | `max_queue` and `max_steps` | Limits event and step counts. The script, copied payloads, trace, per-step items and allocator overhead are not accounted as a shared byte budget. |
 | Nested TL objects | `max_decode_depth` | Reserved and currently unused; no recursive schema decoder exists. |
+| Crypto and MTProto layers | none beyond per-call limits | `mtcore-crypto` and `mtcore-mtproto` allocate `Vec` output per call (handshake bodies, encrypted payloads, decoded service messages, pending acknowledgements capped at 8192 ids, replay window capped at 64 ids). These allocations are outside the shared budget and outside any total-memory claim. |
 
 A frame and input buffer must be configured together: a buffer must accommodate the applicable envelope as well as a desired payload, or the largest allowed frame cannot be received whole. A limit breach fails independently in the corresponding component. `component_resource_limits_are_enforced_independently` in `crates/mtcore-sim/tests/simulation.rs` exercises the real engine, input buffer and decoder in one scenario. It does not establish a total-memory bound.
 
