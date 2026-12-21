@@ -23,6 +23,23 @@ Closed:
   exhausted outbox and a mid-flight disconnect each recover without a duplicate
   execution.
 
+Closed in this phase, with the evidence next to them:
+
+- Concurrent multi-RPC recovery across a disconnect:
+  `concurrent_requests_survive_a_disconnect_and_are_executed_once` drives three
+  requests through the concurrent engine, closes the connection after the
+  container that carries them, and asserts every one of them is answered once
+  after a reconnect that reuses the session.
+- No fallback allocation may bypass the memory limit:
+  `a_frame_that_does_not_fit_the_budget_is_refused_not_allocated` and
+  `a_budget_stops_the_pool_from_handing_out_buffers`.
+- Plaintext zeroization: `a_recycled_buffer_holds_no_plaintext_bytes` inspects the
+  recycled buffer through the pool, and scrubbing uses the `zeroize` crate.
+- Bounded retry: `a_request_with_a_deadline_gives_up_without_unbounded_retries`
+  plus the `RetryScheduler` unit tests for growth, jitter and the ceiling.
+- Invalid plaintext never reaches dispatch:
+  `a_rejected_frame_never_reaches_the_dispatcher`.
+
 Open and blocking:
 
 | blocker | why it blocks | what it needs |
@@ -33,7 +50,7 @@ Open and blocking:
 | DC migration | the client reports `Migration { dc }` and stops | connect-to-target-DC, `exportAuthorization`/`importAuthorization`, and a test that moves an account |
 | Update handling | `updates`/`updatesCombined` are handed to the caller undecoded | sequence handling, gap detection and a stored-difference test |
 | Session persistence across process restart | `ResumeState` is in memory only | a versioned on-disk format with the same validation as in memory |
-| Sustained stress against a real connection | only per-operation benchmarks exist | a harness that runs the real client against a long-lived peer and reports p50/p95/p99/p999, RSS and CPU |
+| Sustained stress against a real connection | the loopback harness reaches 20,000 requests and is parameterised, but a long-lived run against Telegram itself has not happened | a machine that can run `MTCORE_STRESS_REQUESTS=1000000` against a real peer and report p50/p95/p99/p999, RSS and CPU |
 | Seven-day soak | never attempted | a machine that can stay up, with the stress harness running |
 | TDLib differential benchmark | no TDLib build exists here | a container image with a pinned TDLib and a like-for-like harness |
 

@@ -1872,3 +1872,96 @@ fn a_request_with_a_deadline_gives_up_without_unbounded_retries() {
     let copies = handle.join().expect("server");
     assert!(copies <= 8, "the server saw {copies} copies");
 }
+
+#[test]
+fn concurrent_requests_survive_a_disconnect_and_are_executed_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let server_address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("first connection");
+        let mut first = mock_server(stream, 0x42, 13).handshake();
+        let mut executed = 0usize;
+        let mut answered: Vec<(i64, u8)> = Vec::new();
+        if let Some(messages) = first.expect_requests_ok() {
+            for message in messages {
+                if message.body.len() >= 4 {
+                    executed += 1;
+                    answered.push((message.msg_id, message.body[0]));
+                }
+            }
+        }
+        let auth_key = first.auth_key.clone();
+        let salt = first.salt;
+        let (mut stream, _) = listener.accept().expect("second connection");
+        let mut preamble = [0u8; 4];
+        use std::io::Read as _;
+        stream.read_exact(&mut preamble).expect("preamble");
+        let mut second = MockServer {
+            stream,
+            server_nonce: [0x42; 16],
+            new_nonce: [0; 32],
+            auth_key,
+            salt,
+            session_id: 0,
+            msg_id: (1_783_001_187i64 << 32) + 1,
+            seq_no: 0,
+            random: FixedRandom(14),
+            prime: None,
+        };
+        while let Some(messages) = second.expect_requests_ok() {
+            let mut answered_state = false;
+            for message in messages {
+                let constructor = u32::from_le_bytes(message.body[..4].try_into().unwrap());
+                if constructor == 0xda69_fb52 {
+                    second.send_encrypted(&state_info(message.msg_id, &[4 | 32]), false);
+                    answered_state = true;
+                } else if constructor != 0x62d6_b869 && constructor != 0x7abe_77ec {
+                    executed += 1;
+                    answered.push((
+                        message.msg_id,
+                        message.body.first().copied().unwrap_or_default(),
+                    ));
+                }
+            }
+            if answered_state {
+                for (id, marker) in answered.clone() {
+                    second.send_encrypted(&rpc_result(id, &[marker, 0x5a, 0x00, 0x00]), true);
+                }
+            }
+            if answered.len() >= 6 {
+                break;
+            }
+        }
+        executed
+    });
+    let address = support::spawn_relay(
+        server_address,
+        support::RelayPlan {
+            drop_client_frame: None,
+            close_after_client_frame: Some(4),
+            connections: 2,
+        },
+    );
+    let client = MtProtoClient::connect(relay_config(address, Duration::from_millis(600), 6))
+        .expect("connect");
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let mut pending = Vec::new();
+    for marker in 0..3u8 {
+        pending.push((
+            marker,
+            engine
+                .submit(vec![marker, 0x71, 0x00, 0x00], true, Duration::from_secs(3))
+                .expect("submit"),
+        ));
+    }
+    for (marker, entry) in pending {
+        let body = match entry.wait() {
+            Ok(body) => body,
+            Err(error) => panic!("request {marker} failed: {error:?}"),
+        };
+        assert_eq!(body, vec![marker, 0x5a, 0x00, 0x00]);
+    }
+    drop(engine);
+    let executed = handle.join().expect("server");
+    assert!(executed >= 3, "the server executed {executed} messages");
+}

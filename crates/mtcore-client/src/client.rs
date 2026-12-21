@@ -23,7 +23,7 @@ const PING: u32 = 0x7abe_77ec;
 const GET_CONFIG: u32 = mtcore_protocol::generated::ids::HELP_GET_CONFIG;
 const PONG: u32 = 0x3477_73c5;
 
-enum Recovery {
+pub(crate) enum Recovery {
     Resend,
     Wait,
 }
@@ -268,7 +268,7 @@ impl MtProtoClient {
         self.dc
     }
 
-    fn reconnect(&mut self) -> Result<(), ClientError> {
+    pub(crate) fn reconnect(&mut self) -> Result<(), ClientError> {
         let state = self.resume_state();
         let mut random = SystemRandom::new();
         let transport = open_transport(&self.config, &mut random)?;
@@ -285,7 +285,7 @@ impl MtProtoClient {
         Ok(())
     }
 
-    fn confirm(&mut self, request_id: i64) -> Result<Recovery, ClientError> {
+    pub(crate) fn confirm(&mut self, request_id: i64) -> Result<Recovery, ClientError> {
         self.engine.expire(request_id);
         let status = self
             .query_message_state(&[request_id])
@@ -888,6 +888,10 @@ impl MtProtoClient {
         self.engine
             .encode_batch(&messages, at, &mut self.random)
             .map_err(ClientError::Engine)
+    }
+
+    pub(crate) fn body_of(&self, request_id: i64) -> Option<Vec<u8>> {
+        self.engine.body_of(request_id)
     }
 
     pub(crate) fn send_payload(&mut self, payload: &[u8]) -> Result<(), ClientError> {

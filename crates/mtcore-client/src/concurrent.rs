@@ -232,6 +232,7 @@ fn run(
         bytes,
     };
     let mut closing = false;
+    let mut reconnected = false;
     let mut batch: Vec<Command> = Vec::with_capacity(BATCH_LIMIT);
     loop {
         loop {
@@ -284,12 +285,17 @@ fn run(
         }
         match client.read_frame() {
             Ok(Some(incoming)) => {
+                reconnected = false;
                 for item in incoming {
                     route(&mut client, &mut state, item);
                 }
             }
             Ok(None) => {}
             Err(ClientError::Timeout) => {}
+            Err(error) if matches!(error, ClientError::Network(_)) && !reconnected => {
+                reconnected = true;
+                recover(&mut client, &mut state);
+            }
             Err(error) => {
                 fail_all(&mut state, error);
                 let _ = client.close();
@@ -429,6 +435,60 @@ fn route(client: &mut MtProtoClient, state: &mut InFlight, incoming: Incoming) {
         other => {
             let _ = client.consume(other);
         }
+    }
+}
+
+fn recover(client: &mut MtProtoClient, state: &mut InFlight) {
+    if client.reconnect().is_err() {
+        fail_all(
+            state,
+            ClientError::Aborted {
+                reason: "the connection could not be re-established".to_string(),
+            },
+        );
+        return;
+    }
+    let pending: Vec<i64> = state.waiting.keys().copied().collect();
+    for message_id in pending {
+        match client.confirm(message_id) {
+            Ok(crate::client::Recovery::Wait) => {}
+            Ok(crate::client::Recovery::Resend) => {
+                let Some(body) = client.body_of(message_id) else {
+                    finish(
+                        client,
+                        state,
+                        message_id,
+                        Outcome::Failed(ClientError::Unconfirmed { message_id }),
+                    );
+                    continue;
+                };
+                let at = client.now();
+                let encoded = client.encode(&body, true, at);
+                let (payload, new_id) = match encoded {
+                    Ok(encoded) => encoded,
+                    Err(error) => {
+                        finish(client, state, message_id, Outcome::Failed(error));
+                        continue;
+                    }
+                };
+                if let Err(error) = client.send_payload(&payload) {
+                    finish(client, state, message_id, Outcome::Failed(error));
+                    continue;
+                }
+                if let Some(entry) = state.waiting.remove(&message_id) {
+                    state.waiting.insert(new_id, entry);
+                }
+            }
+            Err(error) => finish(client, state, message_id, Outcome::Failed(error)),
+        }
+    }
+}
+
+fn finish(client: &mut MtProtoClient, state: &mut InFlight, message_id: i64, outcome: Outcome) {
+    if let Some(entry) = state.waiting.remove(&message_id) {
+        state.release(entry.bytes);
+        client.expire(message_id);
+        let _ = entry.reply.send(outcome);
     }
 }
 
