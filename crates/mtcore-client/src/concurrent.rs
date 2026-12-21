@@ -19,6 +19,7 @@ struct Command {
     body: Vec<u8>,
     content_related: bool,
     timeout: Duration,
+    cutoff: Option<Instant>,
     reply: Sender<Outcome>,
     cancelled: Arc<AtomicBool>,
 }
@@ -27,11 +28,13 @@ struct Waiting {
     reply: Sender<Outcome>,
     deadline: Instant,
     window: Duration,
+    cutoff: Option<Instant>,
     bytes: usize,
 }
 
 pub struct ConcurrentClient {
     commands: Option<Sender<Command>>,
+    call_deadline: Option<Duration>,
     capacity: Arc<AtomicUsize>,
     bytes: Arc<AtomicUsize>,
     max_in_flight: usize,
@@ -45,9 +48,18 @@ impl ConcurrentClient {
     }
 
     pub fn start_with_budget(
+        client: MtProtoClient,
+        max_in_flight: usize,
+        max_bytes: usize,
+    ) -> Result<Self, ClientError> {
+        Self::start_full(client, max_in_flight, max_bytes, None)
+    }
+
+    pub fn start_full(
         mut client: MtProtoClient,
         max_in_flight: usize,
         max_bytes: usize,
+        call_deadline: Option<Duration>,
     ) -> Result<Self, ClientError> {
         if max_in_flight == 0 || max_bytes == 0 {
             return Err(ClientError::Unsupported);
@@ -60,10 +72,19 @@ impl ConcurrentClient {
         let worker_bytes = Arc::clone(&bytes);
         let worker = thread::Builder::new()
             .name("mtcore-inflight".to_string())
-            .spawn(move || run(client, receiver, worker_capacity, worker_bytes))
+            .spawn(move || {
+                run(
+                    client,
+                    receiver,
+                    worker_capacity,
+                    worker_bytes,
+                    call_deadline,
+                )
+            })
             .map_err(|_| ClientError::Unsupported)?;
         Ok(Self {
             commands: Some(sender),
+            call_deadline,
             capacity,
             bytes,
             max_in_flight,
@@ -106,6 +127,7 @@ impl ConcurrentClient {
             body,
             content_related,
             timeout,
+            cutoff: self.call_deadline.map(|limit| Instant::now() + limit),
             reply,
             cancelled: Arc::clone(&cancelled),
         };
@@ -225,6 +247,7 @@ fn run(
     commands: Receiver<Command>,
     capacity: Arc<AtomicUsize>,
     bytes: Arc<AtomicUsize>,
+    call_deadline: Option<Duration>,
 ) {
     let mut state = InFlight {
         commands,
@@ -261,6 +284,7 @@ fn run(
             }
             break;
         }
+        let _ = call_deadline;
         expire(&mut client, &mut state);
         if closing && state.waiting.is_empty() {
             let _ = client.close();
@@ -342,6 +366,7 @@ fn dispatch_batch(client: &mut MtProtoClient, state: &mut InFlight, batch: &mut 
                         reply: command.reply.clone(),
                         deadline: Instant::now() + command.timeout,
                         window: command.timeout,
+                        cutoff: command.cutoff,
                         bytes: command.body.len(),
                     },
                 );
@@ -385,6 +410,7 @@ fn dispatch_one(client: &mut MtProtoClient, state: &mut InFlight, command: &Comm
             reply: command.reply.clone(),
             deadline: Instant::now() + command.timeout,
             window: command.timeout,
+            cutoff: command.cutoff,
             bytes,
         },
     );
@@ -516,10 +542,23 @@ fn expire(client: &mut MtProtoClient, state: &mut InFlight) {
         .map(|(id, _)| *id)
         .collect();
     for id in expired {
-        match client.confirm(id) {
+        if let Some(entry) = state.waiting.get(&id) {
+            if entry.cutoff.is_some_and(|cutoff| Instant::now() >= cutoff) {
+                finish(
+                    client,
+                    state,
+                    id,
+                    Outcome::Failed(ClientError::DeadlineExceeded),
+                );
+                continue;
+            }
+        }
+        let recovered = client.confirm(id);
+        match recovered {
             Ok(crate::client::Recovery::Wait) => {
                 if let Some(entry) = state.waiting.get_mut(&id) {
-                    entry.deadline = Instant::now() + entry.window;
+                    let next = Instant::now() + entry.window;
+                    entry.deadline = entry.cutoff.map_or(next, |cutoff| next.min(cutoff));
                 }
             }
             Ok(crate::client::Recovery::Resend) => resend_one(client, state, id),

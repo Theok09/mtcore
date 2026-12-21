@@ -220,6 +220,15 @@ pub fn load_not_older(path: &Path, current: &ResumeState) -> Result<ResumeState,
 
 pub const STUB_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 
+pub fn stub_belongs_to_this_process(path: &Path) -> bool {
+    path.file_name()
+        .map(|name| {
+            name.to_string_lossy()
+                .contains(&format!(".{}.", std::process::id()))
+        })
+        .unwrap_or(false)
+}
+
 pub fn clear_stubs(path: &Path) -> Result<usize, PersistError> {
     clear_stubs_older_than(path, STUB_GRACE)
 }
@@ -239,6 +248,9 @@ pub fn clear_stubs_older_than(
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         if !name.starts_with(&base) || !name.ends_with(".new") {
+            continue;
+        }
+        if !name.starts_with(&format!("{base}.{}", std::process::id())) {
             continue;
         }
         let stale = match entry.metadata().and_then(|meta| meta.modified()) {
@@ -442,6 +454,23 @@ mod tests {
             1
         );
         assert!(!stub.exists());
+    }
+
+    #[test]
+    fn a_stub_written_by_another_process_is_never_swept() {
+        let path = temporary_path("foreign");
+        let foreign = path.with_file_name("session.bin.999999.42.new");
+        std::fs::write(&foreign, b"another writer").expect("stub");
+        assert_eq!(
+            clear_stubs_older_than(&path, std::time::Duration::ZERO).expect("sweep"),
+            0
+        );
+        assert!(
+            foreign.exists(),
+            "another process's temporary file was removed"
+        );
+        assert!(!stub_belongs_to_this_process(&foreign));
+        let _ = std::fs::remove_file(&foreign);
     }
 
     #[test]

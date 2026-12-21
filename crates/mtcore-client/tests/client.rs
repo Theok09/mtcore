@@ -2033,3 +2033,42 @@ fn concurrent_requests_survive_a_disconnect_and_are_executed_once() {
     let executed = handle.join().expect("server");
     assert!(executed >= 3, "the server executed {executed} messages");
 }
+
+#[test]
+fn recovery_never_extends_past_the_callers_deadline() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut server = mock_server(stream, 0x44, 16).handshake();
+        while let Some(messages) = server.expect_requests_ok() {
+            for message in messages {
+                std::hint::black_box(message.msg_id);
+            }
+        }
+    });
+    let client = MtProtoClient::connect(relay_config(address, Duration::from_millis(120), 8))
+        .expect("connect");
+    let engine =
+        ConcurrentClient::start_full(client, 4, usize::MAX, Some(Duration::from_millis(500)))
+            .expect("engine");
+    let started = std::time::Instant::now();
+    let pending = engine
+        .submit(
+            vec![0x11, 0x22, 0x00, 0x00],
+            true,
+            Duration::from_millis(100),
+        )
+        .expect("submit");
+    match pending.wait() {
+        Err(ClientError::DeadlineExceeded) | Err(ClientError::Unconfirmed { .. }) => {}
+        other => panic!("expected a bounded failure, got {other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(1500),
+        "recovery extended the call to {elapsed:?}"
+    );
+    drop(engine);
+    let _ = handle.join();
+}

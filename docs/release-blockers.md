@@ -60,9 +60,15 @@ Closed since the last pass:
   before they are reported, so a lost response and an unanswered request are no
   longer conflated: a request the server has is waited for, one it never got is
   retransmitted, and only an unanswerable status becomes `Unconfirmed`.
-- `clear_stubs` refuses to delete a temporary file younger than a grace period, so
-  a sweeper running in one process cannot remove the file another process is
-  writing.
+- `clear_stubs` only deletes a temporary file that carries this process's id in its
+  name *and* is older than a grace period, so neither another process's in-flight
+  write nor a fresh stub can be swept. File age alone is not treated as proof that
+  a file is inactive: the process id in the name is the primary guard and age is
+  secondary (test `a_stub_written_by_another_process_is_never_swept`).
+- Recovery in the concurrent engine is bounded by an absolute per-request deadline:
+  `start_full` takes a call deadline, the deadline is never pushed out by
+  recovery, and `recovery_never_extends_past_the_callers_deadline` fails the call
+  instead of running past it.
 - Sealed persistence uses a fresh 24-byte nonce per save, proven by a test that
   rejects a repeat, and the key is caller-supplied: it is never derived from the
   session and rotating it means re-saving.
