@@ -5,18 +5,21 @@ use crate::random::{RandomSource, SystemRandom};
 #[derive(Debug)]
 pub struct SeededRandom {
     stream: AesCtr,
+    pid: u32,
 }
 
 impl SeededRandom {
     pub fn from_seed(seed: [u8; 32]) -> Self {
         Self {
             stream: AesCtr::new(&seed, &[0u8; 16]),
+            pid: std::process::id(),
         }
     }
 
     pub fn from_material(key: [u8; 32], iv: [u8; 16]) -> Self {
         Self {
             stream: AesCtr::new(&key, &iv),
+            pid: std::process::id(),
         }
     }
 
@@ -29,10 +32,35 @@ impl SeededRandom {
         iv.copy_from_slice(&material[32..]);
         Ok(Self::from_material(key, iv))
     }
+
+    fn reseed_if_forked(&mut self) -> Result<(), CryptoError> {
+        if self.pid == std::process::id() {
+            return Ok(());
+        }
+        let mut material = [0u8; 48];
+        SystemRandom::new().fill(&mut material)?;
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&material[..32]);
+        let mut iv = [0u8; 16];
+        iv.copy_from_slice(&material[32..]);
+        self.stream = AesCtr::new(&key, &iv);
+        self.pid = std::process::id();
+        Ok(())
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    #[cfg(test)]
+    pub fn force_pid(&mut self, pid: u32) {
+        self.pid = pid;
+    }
 }
 
 impl RandomSource for SeededRandom {
     fn fill(&mut self, bytes: &mut [u8]) -> Result<(), CryptoError> {
+        self.reseed_if_forked()?;
         self.stream.apply(bytes);
         Ok(())
     }
@@ -118,5 +146,28 @@ mod audit_tests {
         first.fill(&mut a).expect("fill");
         second.fill(&mut b).expect("fill");
         assert_ne!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod fork_tests {
+    use super::*;
+
+    #[test]
+    fn a_change_of_process_id_forces_a_reseed() {
+        let mut stream = SeededRandom::from_seed([0x44u8; 32]);
+        let mut before = [0u8; 32];
+        stream.fill(&mut before).expect("fill");
+        let mut twin = SeededRandom::from_seed([0x44u8; 32]);
+        let mut twin_before = [0u8; 32];
+        twin.fill(&mut twin_before).expect("fill");
+        assert_eq!(before, twin_before);
+        stream.force_pid(stream.pid().wrapping_add(1));
+        let mut after = [0u8; 32];
+        stream.fill(&mut after).expect("fill");
+        let mut twin_after = [0u8; 32];
+        twin.fill(&mut twin_after).expect("fill");
+        assert_ne!(after, twin_after);
+        assert_eq!(stream.pid(), std::process::id());
     }
 }

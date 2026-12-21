@@ -129,6 +129,7 @@ pub struct Session {
     future_salts: Vec<FutureSalt>,
     scratch: Vec<u8>,
     outbox_limit: usize,
+    outbox_pool: Vec<Vec<u8>>,
     time_hint: i64,
     seen: VecDeque<i64>,
     decompressed_limit: usize,
@@ -211,6 +212,7 @@ impl Session {
             future_salts: Vec::new(),
             scratch: Vec::new(),
             outbox_limit: OUTBOX_LIMIT,
+            outbox_pool: Vec::new(),
             time_hint: 0,
             seen: VecDeque::new(),
             decompressed_limit: DEFAULT_DECOMPRESSED_LIMIT,
@@ -437,13 +439,14 @@ impl Session {
         if self.outbox_limit == 0 {
             return;
         }
-        while self.outbox.len() >= self.outbox_limit {
-            self.outbox.pop_front();
-        }
+        self.evict_outbox();
+        let mut buffer = self.take_buffer();
+        buffer.clear();
+        buffer.extend_from_slice(body);
         self.outbox.push_back(Outgoing {
             msg_id,
             seq_no,
-            body: body.to_vec(),
+            body: buffer,
         });
     }
 
@@ -451,14 +454,31 @@ impl Session {
         if self.outbox_limit == 0 {
             return;
         }
-        while self.outbox.len() >= self.outbox_limit {
-            self.outbox.pop_front();
-        }
+        self.evict_outbox();
         self.outbox.push_back(Outgoing {
             msg_id,
             seq_no,
             body,
         });
+    }
+
+    fn evict_outbox(&mut self) {
+        while self.outbox.len() >= self.outbox_limit {
+            if let Some(entry) = self.outbox.pop_front() {
+                self.recycle(entry.body);
+            }
+        }
+    }
+
+    fn recycle(&mut self, mut buffer: Vec<u8>) {
+        buffer.clear();
+        if self.outbox_pool.len() < OUTBOX_LIMIT {
+            self.outbox_pool.push(buffer);
+        }
+    }
+
+    fn take_buffer(&mut self) -> Vec<u8> {
+        self.outbox_pool.pop().unwrap_or_default()
     }
 
     pub fn resend(
@@ -603,56 +623,74 @@ impl Session {
         incoming: &mut Vec<Incoming>,
     ) -> Result<(), SessionError> {
         incoming.clear();
-        if payload.len() < AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES + 32 {
-            return Err(SessionError::Truncated);
-        }
-        if payload.len() % 4 != 0 {
-            return Err(SessionError::InvalidLength);
-        }
-        if payload[..AUTH_KEY_ID_BYTES] != self.auth_key.id().to_le_bytes() {
-            return Err(SessionError::WrongKey);
-        }
-        let msg_key: [u8; MESSAGE_KEY_BYTES] = payload
-            [AUTH_KEY_ID_BYTES..AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES]
-            .try_into()
-            .unwrap_or_default();
-        let ciphertext = &payload[AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES..];
-        if ciphertext.len() % 16 != 0 {
-            return Err(SessionError::InvalidLength);
-        }
         let mut plaintext = std::mem::take(&mut self.scratch);
-        plaintext.clear();
-        plaintext.resize(ciphertext.len(), 0);
-        let outcome = self.decrypt_and_dispatch(&mut plaintext, ciphertext, &msg_key, incoming);
+        let outcome = match open_frame(&self.auth_key, payload, &mut plaintext) {
+            Ok(()) => self.apply_plaintext(&plaintext, incoming),
+            Err(error) => Err(error),
+        };
         self.scratch = plaintext;
         outcome
     }
 
-    fn decrypt_and_dispatch(
+    pub fn decode_frames_parallel(
         &mut self,
-        plaintext: &mut [u8],
-        ciphertext: &[u8],
-        msg_key: &[u8; MESSAGE_KEY_BYTES],
+        frames: &[&[u8]],
+        workers: usize,
         incoming: &mut Vec<Incoming>,
     ) -> Result<(), SessionError> {
-        let (aes_key, aes_iv) = message_keys(&self.auth_key, msg_key, SERVER_TO_CLIENT_OFFSET);
-        IgeDecipher::new(&aes_key).decrypt_into(&aes_iv, ciphertext, plaintext)?;
-        self.decode_plaintext(plaintext, msg_key, incoming)
+        incoming.clear();
+        if workers <= 1 || frames.len() < 2 {
+            for frame in frames {
+                let mut items = Vec::new();
+                self.decode_into(frame, &mut items)?;
+                incoming.append(&mut items);
+            }
+            return Ok(());
+        }
+        let mut plaintexts: Vec<Vec<u8>> = frames.iter().map(|_| Vec::new()).collect();
+        let chunk = frames.len().div_ceil(workers.min(frames.len()));
+        let mut failure: Option<SessionError> = None;
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (outputs, inputs) in plaintexts.chunks_mut(chunk).zip(frames.chunks(chunk)) {
+                let auth_key = Arc::clone(&self.auth_key);
+                handles.push(scope.spawn(move || {
+                    for (output, frame) in outputs.iter_mut().zip(inputs.iter()) {
+                        open_frame(&auth_key, frame, output)?;
+                    }
+                    Ok::<(), SessionError>(())
+                }));
+            }
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        if failure.is_none() {
+                            failure = Some(error);
+                        }
+                    }
+                    Err(_) => {
+                        if failure.is_none() {
+                            failure = Some(SessionError::Truncated);
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        for plaintext in &plaintexts {
+            self.apply_plaintext(plaintext, incoming)?;
+        }
+        Ok(())
     }
 
-    fn decode_plaintext(
+    fn apply_plaintext(
         &mut self,
-        plaintext: &mut [u8],
-        msg_key: &[u8; MESSAGE_KEY_BYTES],
+        plaintext: &[u8],
         incoming: &mut Vec<Incoming>,
     ) -> Result<(), SessionError> {
-        let digest = sha256_pair(
-            &self.auth_key.as_bytes()[88 + SERVER_TO_CLIENT_OFFSET..120 + SERVER_TO_CLIENT_OFFSET],
-            plaintext,
-        );
-        if digest[8..24] != *msg_key {
-            return Err(SessionError::InvalidMessageKey);
-        }
         let mut reader = TlReader::new(plaintext, plaintext.len(), 1);
         let salt = reader.read_i64()?;
         let session_id = reader.read_i64()?;
@@ -878,4 +916,40 @@ impl Session {
             }
         }
     }
+}
+
+fn open_frame(
+    auth_key: &AuthKey,
+    payload: &[u8],
+    plaintext: &mut Vec<u8>,
+) -> Result<(), SessionError> {
+    if payload.len() < AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES + 32 {
+        return Err(SessionError::Truncated);
+    }
+    if payload.len() % 4 != 0 {
+        return Err(SessionError::InvalidLength);
+    }
+    if payload[..AUTH_KEY_ID_BYTES] != auth_key.id().to_le_bytes() {
+        return Err(SessionError::WrongKey);
+    }
+    let msg_key: [u8; MESSAGE_KEY_BYTES] = payload
+        [AUTH_KEY_ID_BYTES..AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES]
+        .try_into()
+        .unwrap_or_default();
+    let ciphertext = &payload[AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES..];
+    if ciphertext.len() % 16 != 0 {
+        return Err(SessionError::InvalidLength);
+    }
+    plaintext.clear();
+    plaintext.resize(ciphertext.len(), 0);
+    let (aes_key, aes_iv) = message_keys(auth_key, &msg_key, SERVER_TO_CLIENT_OFFSET);
+    IgeDecipher::new(&aes_key).decrypt_into(&aes_iv, ciphertext, plaintext)?;
+    let digest = sha256_pair(
+        &auth_key.as_bytes()[88 + SERVER_TO_CLIENT_OFFSET..120 + SERVER_TO_CLIENT_OFFSET],
+        plaintext,
+    );
+    if digest[8..24] != msg_key {
+        return Err(SessionError::InvalidMessageKey);
+    }
+    Ok(())
 }

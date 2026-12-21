@@ -2,6 +2,8 @@
 
 These are single-machine indicative measurements, not performance promises or thresholds.
 
+One earlier revision of the large-payload row measured a decode that was failing: the frames had been sealed in the client direction and the peer rejected them with `InvalidMessageId` before doing any work, and the harness only black-boxed the result. The 4 KiB rows now seal server-direction frames and assert that every one of them opens, so the reported throughput reflects decryption rather than an early return.
+
 ## Environment
 
 - Date: 2026-12-21

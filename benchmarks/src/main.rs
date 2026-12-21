@@ -278,26 +278,33 @@ fn main() {
     let large_body = vec![0x5au8; 4096];
     let mut large_random = SeededRandom::from_seed([13u8; 32]);
     let mut large_session = Session::new(auth_key.clone(), 9, 11).expect("session");
-    let mut large_payloads = Vec::with_capacity(2_000);
-    for index in 0..2_000 {
-        let (sealed, _) = large_session
-            .encode_single(&large_body, true, 1_783_000_000 + index, &mut large_random)
-            .expect("encode");
-        large_payloads.push(sealed);
-    }
-    let mut peer = Session::new(auth_key.clone(), 9, 11).expect("session");
+    let mut large_payloads: Vec<Vec<u8>> = (0..2_000)
+        .map(|index| {
+            server_seal(
+                &auth_key,
+                &large_body,
+                1_783_000_000_000_000_001 + i64::from(index) * 4,
+            )
+        })
+        .collect();
+    let mut peer = Session::new(auth_key.clone(), 7, 11).expect("session");
+    let mut opened = 0usize;
     let start = Instant::now();
     for payload in &large_payloads {
-        std::hint::black_box(peer.decode(payload).is_ok());
+        if peer.decode(payload).is_ok() {
+            opened += 1;
+        }
     }
     let elapsed = start.elapsed();
+    assert_eq!(opened, large_payloads.len());
     println!(
         "{:<30} {:>10.1} MB/s",
         "session open 4KiB",
         (large_payloads.len() as f64 * large_body.len() as f64) / elapsed.as_secs_f64() / 1e6
     );
+    large_payloads.truncate(64);
     let start = Instant::now();
-    for _ in 0..large_payloads.len() {
+    for _ in 0..600 {
         let (sealed, _) = large_session
             .encode_single(&large_body, true, 1_790_000_000, &mut large_random)
             .expect("encode");
@@ -307,7 +314,7 @@ fn main() {
     println!(
         "{:<30} {:>10.1} MB/s",
         "session seal 4KiB",
-        (large_payloads.len() as f64 * large_body.len() as f64) / elapsed.as_secs_f64() / 1e6
+        (600.0 * large_body.len() as f64) / elapsed.as_secs_f64() / 1e6
     );
 
     println!(
@@ -434,6 +441,77 @@ fn main() {
     let mut open_buffer = Vec::new();
     let mut open_session_into = Session::new(auth_key.clone(), 7, 11).expect("session");
     let mut into_index = 0usize;
+    let parallel_frames: Vec<Vec<u8>> = large_payloads.iter().take(64).cloned().collect();
+    let parallel_borrowed: Vec<&[u8]> = parallel_frames
+        .iter()
+        .map(|frame| frame.as_slice())
+        .collect();
+    let mut serial_session = Session::new(auth_key.clone(), 7, 11).expect("session");
+    let start = Instant::now();
+    for frame in &parallel_borrowed {
+        let mut items = Vec::new();
+        serial_session
+            .decode_into(frame, &mut items)
+            .expect("decode");
+        std::hint::black_box(items.len());
+    }
+    let elapsed = start.elapsed();
+    println!(
+        "{:<30} {:>10.1} MB/s",
+        "frames serial 4KiB x64",
+        (parallel_borrowed.len() as f64 * 4096.0) / elapsed.as_secs_f64() / 1e6
+    );
+    for workers in [2usize, 4, 8] {
+        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+        let mut items = Vec::new();
+        let start = Instant::now();
+        session
+            .decode_frames_parallel(&parallel_borrowed, workers, &mut items)
+            .expect("parallel decode");
+        let elapsed = start.elapsed();
+        println!(
+            "{:<30} {:>10.1} MB/s",
+            format!("frames parallel {} workers", workers),
+            (parallel_borrowed.len() as f64 * 4096.0) / elapsed.as_secs_f64() / 1e6
+        );
+        std::hint::black_box(items.len());
+    }
+
+    let small_frames: Vec<Vec<u8>> = (0..64)
+        .map(|index| {
+            server_seal(
+                &auth_key,
+                &body,
+                1_783_000_000_000_000_001 + i64::from(index) * 4,
+            )
+        })
+        .collect();
+    let small_borrowed: Vec<&[u8]> = small_frames.iter().map(|frame| frame.as_slice()).collect();
+    let mut small_serial = Session::new(auth_key.clone(), 7, 11).expect("session");
+    let start = Instant::now();
+    for frame in &small_borrowed {
+        let mut items = Vec::new();
+        small_serial.decode_into(frame, &mut items).expect("decode");
+        std::hint::black_box(items.len());
+    }
+    println!(
+        "{:<30} {:>10.1} frames/ms",
+        "frames serial 128B x64",
+        64.0 / start.elapsed().as_secs_f64() / 1e3
+    );
+    let mut small_parallel = Session::new(auth_key.clone(), 7, 11).expect("session");
+    let mut small_items = Vec::new();
+    let start = Instant::now();
+    small_parallel
+        .decode_frames_parallel(&small_borrowed, 4, &mut small_items)
+        .expect("parallel");
+    println!(
+        "{:<30} {:>10.1} frames/ms",
+        "frames parallel 4 workers 128B x64",
+        64.0 / start.elapsed().as_secs_f64() / 1e3
+    );
+    std::hint::black_box(small_items.len());
+
     let mut bare_session = Session::new(auth_key.clone(), 7, 11).expect("session");
     bare_session.set_outbox_limit(0);
     let mut bare_buffer = Vec::new();

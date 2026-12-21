@@ -533,3 +533,74 @@ fn rotates_to_the_newest_valid_future_salt() {
     assert!(!session.rotate_salt(900));
     assert_eq!(session.salt(), 601);
 }
+
+#[test]
+fn the_outbox_recycles_buffers_without_losing_resend() {
+    let mut random = mtcore_crypto::SeededRandom::from_seed([4u8; 32]);
+    let mut session = Session::new(auth_key(), 5, 7).expect("session");
+    let mut frame = Vec::new();
+    let mut ids = Vec::new();
+    for _ in 0..72 {
+        let id = session
+            .seal_into(&mut frame, b"payload", true, 1_783_000_000, &mut random)
+            .expect("seal");
+        ids.push(id);
+    }
+    assert_eq!(session.outbox_len(), 64);
+    let newest = ids.last().copied().unwrap_or_default();
+    assert!(session.body_of(newest).is_some());
+    let oldest = ids.first().copied().unwrap_or_default();
+    assert!(session.body_of(oldest).is_none());
+    let resent = session
+        .resend(newest, &mut random)
+        .expect("resend")
+        .expect("payload");
+    assert_eq!(&resent[..8], &session.auth_key().id().to_le_bytes());
+}
+
+#[test]
+fn parallel_decoding_matches_serial_decoding() {
+    let auth_key = auth_key();
+    let mut encoder = ServerEncoder::new(0);
+    let frames: Vec<Vec<u8>> = (0..32)
+        .map(|index| encoder.seal(0, &[index as u8; 64]))
+        .collect();
+    let borrowed: Vec<&[u8]> = frames.iter().map(|frame| frame.as_slice()).collect();
+    let mut serial = Session::new(auth_key.clone(), SESSION_ID, SALT).expect("serial");
+    let mut serial_items = Vec::new();
+    for frame in &borrowed {
+        let mut items = Vec::new();
+        serial.decode_into(frame, &mut items).expect("decode");
+        serial_items.extend(items);
+    }
+    let mut parallel = Session::new(auth_key.clone(), SESSION_ID, SALT).expect("parallel");
+    let mut parallel_items = Vec::new();
+    parallel
+        .decode_frames_parallel(&borrowed, 4, &mut parallel_items)
+        .expect("parallel decode");
+    assert_eq!(parallel_items.len(), serial_items.len());
+    assert_eq!(parallel_items.len(), 32);
+    assert_eq!(parallel_items, serial_items);
+}
+
+#[test]
+fn parallel_decoding_rejects_a_tampered_frame() {
+    let auth_key = auth_key();
+    let mut encoder = ServerEncoder::new(0);
+    let mut frames: Vec<Vec<u8>> = (0..8)
+        .map(|index| encoder.seal(0, &[index as u8; 32]))
+        .collect();
+    if let Some(last) = frames.last_mut() {
+        if let Some(byte) = last.last_mut() {
+            *byte ^= 0xff;
+        }
+    }
+    let borrowed: Vec<&[u8]> = frames.iter().map(|frame| frame.as_slice()).collect();
+    let mut session = Session::new(auth_key, SESSION_ID, SALT).expect("session");
+    let mut items = Vec::new();
+    assert!(
+        session
+            .decode_frames_parallel(&borrowed, 2, &mut items)
+            .is_err()
+    );
+}
