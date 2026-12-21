@@ -143,6 +143,10 @@ impl ObfuscatedStream {
         self.stream.write_all(&encrypted)
     }
 
+    pub fn set_read_timeout(&self, timeout: Duration) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(timeout))
+    }
+
     pub fn shutdown(&mut self, how: Shutdown) -> io::Result<()> {
         self.stream.shutdown(how)
     }

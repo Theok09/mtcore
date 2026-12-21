@@ -237,6 +237,17 @@ impl TcpTransport {
         Ok(true)
     }
 
+    pub fn set_read_timeout(&mut self, timeout: Duration) -> Result<(), NetworkError> {
+        match &mut self.stream {
+            Stream::Plain(stream) => stream
+                .set_read_timeout(Some(timeout))
+                .map_err(NetworkError::Io),
+            Stream::Obfuscated(stream) => {
+                stream.set_read_timeout(timeout).map_err(NetworkError::Io)
+            }
+        }
+    }
+
     pub fn close(&mut self) -> io::Result<()> {
         self.closed = true;
         self.stream.shutdown(Shutdown::Both)

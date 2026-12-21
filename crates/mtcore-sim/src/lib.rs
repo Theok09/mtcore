@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
+pub mod chaos;
 pub mod clock;
 pub mod network;
 pub mod replay;
 pub mod scenario;
 pub mod server;
 
+pub use chaos::{ChaosEvent, ChaosLink, ChaosPlan};
 pub use clock::VirtualClock;
 pub use mtcore_protocol::lifecycle;
 pub use replay::{replay, simulate, simulate_with_budget};

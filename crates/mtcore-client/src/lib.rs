@@ -1,17 +1,19 @@
 #![forbid(unsafe_code)]
 
 mod binding;
-mod client;
+pub mod client;
+mod concurrent;
 pub mod config;
 pub mod dc;
 mod login;
 pub mod media;
-mod rpc;
+pub mod rpc;
 mod scheduler;
 mod updates;
 
 pub use binding::{BindError, BindRequest, build_bind_request};
 pub use client::{ClientError, MtProtoClient};
+pub use concurrent::{ConcurrentClient, Pending};
 pub use config::{ClientConfig, ResumeState};
 pub use dc::{Config, ConfigError, DcOption, parse_config, parse_dc_options};
 pub use login::{

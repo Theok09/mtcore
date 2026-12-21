@@ -40,6 +40,8 @@ pub enum ClientError {
     BadMessage { message_id: i64, code: i32 },
     Migration { dc: i32 },
     RetriesExhausted,
+    Overloaded,
+    Aborted { reason: String },
     Closed,
     Unsupported,
 }
@@ -65,6 +67,10 @@ impl std::fmt::Display for ClientError {
                 write!(formatter, "the account must migrate to data center {dc}")
             }
             Self::RetriesExhausted => formatter.write_str("request retries were exhausted"),
+            Self::Overloaded => {
+                formatter.write_str("too many requests in flight, the caller must wait")
+            }
+            Self::Aborted { reason } => write!(formatter, "connection aborted: {reason}"),
             Self::BadMessage { message_id, code } => {
                 write!(
                     formatter,
@@ -145,91 +151,73 @@ fn unix_time() -> i64 {
 impl MtProtoClient {
     pub fn connect(config: ClientConfig) -> Result<Self, ClientError> {
         let mut random = SystemRandom::new();
-        let mut transport = if config.obfuscate {
-            TcpTransport::connect_obfuscated(
-                config.address,
-                config.transport,
-                mtcore_network::ObfuscationTarget {
-                    dc_id: config.dc,
-                    test: config.test,
-                },
-                config.limits,
-                config.budget.clone(),
-                config.timeout,
-                &mut random,
-            )?
-        } else {
-            TcpTransport::connect(
-                config.address,
-                config.transport,
-                config.limits,
-                config.budget.clone(),
-                config.timeout,
-            )?
-        };
         let max_attempts = config.max_attempts.max(1);
-        let mut engine = ProtocolEngine::new(
-            config.limits,
-            &config.budget,
-            config.server_keys.clone(),
-            config.dc,
-            config.test,
-        );
-        if let Some(resume) = &config.resume {
-            engine.resume(resume.auth_key.clone(), resume.session)?;
-            return Ok(Self {
-                transport,
-                engine,
-                server_time: resume.server_time,
-                clock_offset: i64::from(resume.server_time) - unix_time(),
-                updates: UpdateQueue::default(),
-                random: SeededRandom::from_system()
-                    .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
-                max_attempts,
-                max_flood_wait: config.max_flood_wait,
-                dc: resume.dc,
-                closed: false,
-            });
-        }
         let clock = unix_time();
         let mode = match config.temporary_key_expiry {
             Some(expires_in) => HandshakeMode::Temporary { expires_in },
             None => HandshakeMode::Permanent,
         };
-        let first = engine.begin_handshake(mode, clock, &mut random)?;
-        transport.send(&first, &[], false)?;
+        let mut attempt = 0u32;
         loop {
-            let frame = next_frame(&mut transport)?;
-            match engine.accept_unencrypted(&frame, clock, &mut random)? {
-                Some(reply) => transport.send(&reply, &[], false)?,
-                None => break,
+            attempt += 1;
+            let mut transport = open_transport(&config, &mut random)?;
+            let mut engine = ProtocolEngine::new(
+                config.limits,
+                &config.budget,
+                config.server_keys.clone(),
+                config.dc,
+                config.test,
+            );
+            if let Some(resume) = &config.resume {
+                engine.resume(resume.auth_key.clone(), resume.session)?;
+                return Ok(Self {
+                    transport,
+                    engine,
+                    server_time: resume.server_time,
+                    clock_offset: i64::from(resume.server_time) - unix_time(),
+                    updates: UpdateQueue::default(),
+                    random: SeededRandom::from_system()
+                        .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
+                    max_attempts,
+                    max_flood_wait: config.max_flood_wait,
+                    dc: resume.dc,
+                    closed: false,
+                });
             }
+            match begin_and_accept(&mut engine, &mut transport, mode, clock, &mut random) {
+                Ok(()) => {}
+                Err(error) if unsafe_parameters(&error) && attempt < max_attempts => {
+                    let _ = transport.close();
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            let session_id = match config.session_id {
+                Some(value) if value != 0 => value,
+                _ => {
+                    let mut bytes = [0u8; 8];
+                    random.fill(&mut bytes)?;
+                    let value = i64::from_le_bytes(bytes);
+                    if value == 0 { 1 } else { value }
+                }
+            };
+            engine.establish(session_id, &mut random)?;
+            let server_time = engine.server_time().unwrap_or(0);
+            let clock_offset = i64::from(server_time) - clock;
+            return Ok(Self {
+                transport,
+                engine,
+                server_time,
+                clock_offset,
+                updates: UpdateQueue::default(),
+                random: SeededRandom::from_system()
+                    .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
+                max_attempts,
+                max_flood_wait: config.max_flood_wait,
+                dc: config.dc,
+                closed: false,
+            });
         }
-        let session_id = match config.session_id {
-            Some(value) if value != 0 => value,
-            _ => {
-                let mut bytes = [0u8; 8];
-                random.fill(&mut bytes)?;
-                let value = i64::from_le_bytes(bytes);
-                if value == 0 { 1 } else { value }
-            }
-        };
-        engine.establish(session_id, &mut random)?;
-        let server_time = engine.server_time().unwrap_or(0);
-        let clock_offset = i64::from(server_time) - clock;
-        Ok(Self {
-            transport,
-            engine,
-            server_time,
-            clock_offset,
-            updates: UpdateQueue::default(),
-            random: SeededRandom::from_system()
-                .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
-            max_attempts,
-            max_flood_wait: config.max_flood_wait,
-            dc: config.dc,
-            closed: false,
-        })
     }
 
     pub fn mode(&self) -> HandshakeMode {
@@ -349,7 +337,7 @@ impl MtProtoClient {
                             statuses,
                         });
                     }
-                    other => self.consume(other)?,
+                    other => self.dispatch_service(other)?,
                 }
             }
         }
@@ -422,7 +410,7 @@ impl MtProtoClient {
                             }
                             return Err(ClientError::Rpc { code, message });
                         }
-                        other => self.consume(other)?,
+                        other => self.dispatch_service(other)?,
                     }
                 }
                 if remaining == 0 {
@@ -558,7 +546,7 @@ impl MtProtoClient {
                         salts,
                         ..
                     } if id == request_id => return Ok(salts),
-                    other => self.consume(other)?,
+                    other => self.dispatch_service(other)?,
                 }
             }
         }
@@ -598,7 +586,7 @@ impl MtProtoClient {
                             request_id: id,
                             body,
                         } if id == request_id => return Ok(body),
-                        other => self.consume(other)?,
+                        other => self.dispatch_service(other)?,
                     }
                 }
                 continue;
@@ -696,7 +684,7 @@ impl MtProtoClient {
                         Incoming::Pong { ping_id, .. } => {
                             return Ok(ping_id.to_le_bytes().to_vec());
                         }
-                        other => self.consume(other)?,
+                        other => self.dispatch_service(other)?,
                     }
                 }
                 if resend {
@@ -712,15 +700,72 @@ impl MtProtoClient {
         }
     }
 
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         unix_time().saturating_add(self.clock_offset)
+    }
+
+    pub(crate) fn encode(
+        &mut self,
+        body: &[u8],
+        content_related: bool,
+        at: i64,
+    ) -> Result<(Vec<u8>, i64), ClientError> {
+        self.engine
+            .encode(body, content_related, at, &mut self.random)
+            .map_err(ClientError::Engine)
+    }
+
+    pub(crate) fn send_payload(&mut self, payload: &[u8]) -> Result<(), ClientError> {
+        self.transport
+            .send(payload, &[], false)
+            .map_err(ClientError::Network)
+    }
+
+    pub(crate) fn read_frame(&mut self) -> Result<Option<Vec<Incoming>>, ClientError> {
+        loop {
+            match next_frame(&mut self.transport) {
+                Ok(frame) => {
+                    let at = unix_time().saturating_add(self.clock_offset);
+                    let incoming = self.engine.decode_at(&frame, at)?;
+                    if !incoming.is_empty() {
+                        return Ok(Some(incoming));
+                    }
+                }
+                Err(ClientError::Timeout) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    pub(crate) fn set_read_timeout(&mut self, timeout: Duration) -> Result<(), ClientError> {
+        self.transport
+            .set_read_timeout(timeout)
+            .map_err(ClientError::Network)
+    }
+
+    pub(crate) fn expire(&mut self, message_id: i64) {
+        self.engine.expire(message_id);
+    }
+
+    pub(crate) fn acknowledge(&mut self, message_id: i64) -> Result<(), ClientError> {
+        self.engine
+            .acknowledge(message_id)
+            .map_err(ClientError::Engine)
+    }
+
+    pub(crate) fn adopt_salt(&mut self, salt: i64) -> Result<(), ClientError> {
+        self.engine.set_salt(salt).map_err(ClientError::Engine)
+    }
+
+    pub(crate) fn consume(&mut self, incoming: Incoming) -> Result<(), ClientError> {
+        self.dispatch_service(incoming)
     }
 
     fn now_with_shift(&self, shift: i64) -> i64 {
         self.now().saturating_add(shift)
     }
 
-    fn consume(&mut self, incoming: Incoming) -> Result<(), ClientError> {
+    fn dispatch_service(&mut self, incoming: Incoming) -> Result<(), ClientError> {
         match incoming {
             Incoming::Update { body } => {
                 self.updates.push(body);
@@ -773,6 +818,62 @@ impl MtProtoClient {
         let _ = self.engine.close();
         self.transport.close().map_err(NetworkError::Io)?;
         Ok(())
+    }
+}
+
+fn unsafe_parameters(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Handshake(HandshakeError::UnsafeParameters)
+            | ClientError::Engine(EngineError::Handshake(HandshakeError::UnsafeParameters))
+    )
+}
+
+fn open_transport(
+    config: &ClientConfig,
+    random: &mut SystemRandom,
+) -> Result<TcpTransport, ClientError> {
+    if config.obfuscate {
+        TcpTransport::connect_obfuscated(
+            config.address,
+            config.transport,
+            mtcore_network::ObfuscationTarget {
+                dc_id: config.dc,
+                test: config.test,
+            },
+            config.limits,
+            config.budget.clone(),
+            config.timeout,
+            random,
+        )
+        .map_err(ClientError::Network)
+    } else {
+        TcpTransport::connect(
+            config.address,
+            config.transport,
+            config.limits,
+            config.budget.clone(),
+            config.timeout,
+        )
+        .map_err(ClientError::Network)
+    }
+}
+
+fn begin_and_accept(
+    engine: &mut ProtocolEngine,
+    transport: &mut TcpTransport,
+    mode: HandshakeMode,
+    clock: i64,
+    random: &mut SystemRandom,
+) -> Result<(), ClientError> {
+    let first = engine.begin_handshake(mode, clock, random)?;
+    transport.send(&first, &[], false)?;
+    loop {
+        let frame = next_frame(transport)?;
+        match engine.accept_unencrypted(&frame, clock, random)? {
+            Some(reply) => transport.send(&reply, &[], false)?,
+            None => return Ok(()),
+        }
     }
 }
 

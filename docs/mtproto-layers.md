@@ -10,9 +10,11 @@ Implemented beyond the first cut: temporary authorization keys, `gzip_packed`, a
 
 - `mtcore-crypto` depends on `aes`, `sha1`, `sha2`, `num-bigint`, `num-traits` and `getrandom`. It provides SHA-1 and SHA-256, AES-256 in IGE mode, RSA public keys with Telegram `RSA_PAD` encryption, modular exponentiation, Miller-Rabin primality and safe-prime checks, quadratic-residue testing, and 64-bit semiprime factorization.
 - `mtcore-mtproto` depends on `mtcore-crypto`, `mtcore-tl` and `mtcore-types`. It contains unencrypted message envelopes, the authorization-key handshake state machine, and the encrypted `Session` with service-message decoding.
-- `mtcore-network` adds `mtcore-mtproto` and exposes `MtProtoClient`, which performs the handshake, owns a `Session`, sends requests, and returns RPC results. `mtcore-sim` and the other core crates do not depend on any of these layers.
+- `mtcore-network` adds `mtcore-mtproto` and exposes `MtProtoClient`, which performs the handshake, owns a `Session`, sends requests, and returns RPC results. `MtProtoClient` is the single-request API; `mtcore_client::ConcurrentClient` moves the connection into a worker thread with a message-id to waiter map, per-request deadlines and an in-flight limit, so independent requests overlap instead of sharing one blocking read loop. `mtcore-sim` and the other core crates do not depend on any of these layers.
 
-All four crates keep `#![forbid(unsafe_code)]`. Randomized operations take an explicit `RandomSource`; deterministic tests script it. Only `SystemRandom` (via `getrandom`) and `MtProtoClient` touch the operating system.
+`mtcore-sim` hosts the deterministic simulator: a virtual clock, scripted scenarios, a byte-level link, and a seeded chaos link (`ChaosPlan`) that adds jitter, reordering, duplication, drops and a cut after a given number of frames.
+
+All crates keep `#![forbid(unsafe_code)]`. Randomized operations take an explicit `RandomSource`; deterministic tests script it. Only `SystemRandom` (via `getrandom`) and `MtProtoClient` touch the operating system.
 
 ## Cryptographic primitives
 
@@ -148,7 +150,7 @@ Message padding no longer spends a syscall per message. `mtcore_crypto::SeededRa
 
 The same measurements drove two smaller changes: the message-key hash reads the 32-byte key slice and the plaintext through `sha256_pair` instead of copying both into a scratch vector, and the IGE loops XOR 64-bit words instead of individual bytes.
 
-`cargo run --release -p mtcore-mtproto --example session_throughput` reports the session cost and `cargo run --release -p mtcore-crypto --example throughput` reports the primitives. On an M-series laptop with the AES configuration above, a 128-byte body costs about 2.5-4.7 microseconds to seal and 2.2-5.9 to open depending on machine load, against 5.9 and 4.6 before. SHA-256 remains the dominant remaining cost and stays on the soft backend: `sha2`'s aarch64 assembly path needs a compile-time `sha2` target feature, which would make the binary fault on CPUs without the extension.
+`cargo run --release -p mtcore-mtproto --example session_throughput` reports the session cost and `cargo run --release -p mtcore-crypto --example throughput` reports the primitives. On an M-series laptop with the AES configuration above, a 128-byte body now costs about 0.62 microseconds to open and 0.70-1.03 to seal on the same machine. SHA-256 was the dominant cost until the crate's assembly backend was enabled: `sha2` ships aarch64 intrinsics behind the `asm` feature and detects the SHA-256 extension at runtime through `cpufeatures`, so no compile-time target feature and no fault on older CPUs is involved. A 192-byte hash went from 0.93 to 0.07-0.12 microseconds, and the session paths from about 2.2-2.5 microseconds to 0.62 to open and 0.70-1.03 to seal.
 
 ## Transport obfuscation
 
