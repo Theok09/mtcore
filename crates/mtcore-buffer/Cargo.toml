@@ -9,4 +9,4 @@ license.workspace = true
 name = "streaming"
 harness = false
 [dependencies]
-mtcore-types = { path = "../mtcore-types" }
+mtcore-types = { version = "0.1.0", path = "../mtcore-types" }

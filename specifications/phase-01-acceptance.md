@@ -7,7 +7,7 @@ Status: partial, not a completed or production-ready phase. Evidence below is fr
 | Check | Status | Evidence |
 | --- | --- | --- |
 | Formatting | pass | `cargo fmt --all -- --check` exited 0. |
-| Workspace tests | pass | `cargo test --workspace --locked`: 77 passed, 0 failed (including shared-budget and integration tests). |
+| Workspace tests | pass | `cargo test --workspace --locked`: 79 passed, 0 failed (including shared-budget and integration tests). |
 | Clippy | pass | `cargo clippy --workspace --all-targets --locked -- -D warnings` exited 0. |
 | TL boundary, fixture, and property tests | pass | `mtcore-tl` unit tests plus `boundaries.rs`, `conformance.rs`, `properties.rs` cover 0/1/252/253/254/255/65535 boundaries, max headers without allocation, invalid markers, nonzero padding, invalid UTF-8, numeric and NaN bit boundaries, boxed/bare vectors, count limits, per-byte truncation, writer limit atomicity, and deterministic property loops. |
 | Framing fixtures and boundaries | pass | `mtcore-framing` unit tests plus `boundaries.rs`, `conformance.rs`, `streaming.rs` cover independent CRC fixtures, CRC standard check value, abridged 126/127 transition, quick-ack byte order, padded 0..15 padding, padded quick-ack 8..16 bodies, `i32::MIN` transport errors, sequence/CRC rollback, zero-length policy, and `LimitedBuffer` integration. |
@@ -66,3 +66,5 @@ Status: partial, not a completed or production-ready phase. Evidence below is fr
 Budgeted framing outputs retain their logical-byte charge until drop or transfer; action queues can reserve per-action logical bytes from the same budget. Existing unbudgeted paths remain supported and simulator trace allocations remain outside this budget. Full sequence fixtures were generated independently with Telethon 1.46.0 and cover four consecutive Full transport frames.
 
 The current change set was verified locally with 77 workspace tests, formatting and clippy. Miri passed four focused shared-budget tests and both independent framing fixture tests; the concurrent stress test was filtered from Miri. The framing fuzz target additionally compares budgeted and ordinary encoders and completed 6,202,820 iterations in 31 seconds without a finding. These checks do not replace a sustained campaign or establish a process-wide memory bound. Cross-platform CI results for earlier commits do not validate this change set until its own run completes.
+
+A budget-aware simulator entry point and two cross-component budget tests were added. Miri passed six focused shared-budget tests with the concurrent stress test filtered. The simulator input buffer and action queue can use the shared budget; its trace, scheduler and caller-owned data remain excluded. Packaging the leaf `mtcore-types` crate with `--no-verify` succeeded locally, while offline packaging of `mtcore-sim` could not resolve unpublished internal crates. See `pre-alpha.md`.

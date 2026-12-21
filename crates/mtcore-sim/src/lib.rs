@@ -2,7 +2,7 @@
 use mtcore_buffer::{BufferError, LimitedBuffer};
 use mtcore_framing::{Decode, Decoder, FrameError, Item, Transport};
 use mtcore_protocol::{Action, Actions, Engine, EngineError, Event, State};
-use mtcore_types::ResourceLimits;
+use mtcore_types::{MemoryBudget, ResourceLimits};
 use std::collections::BTreeMap;
 
 pub fn replay(
@@ -165,9 +165,30 @@ fn apply_action(
     Ok(())
 }
 pub fn simulate(config: &SimConfig, script: &[ScriptedEvent]) -> Result<SimTrace, SimError> {
+    simulate_inner(config, script, None)
+}
+pub fn simulate_with_budget(
+    config: &SimConfig,
+    script: &[ScriptedEvent],
+    budget: &MemoryBudget,
+) -> Result<SimTrace, SimError> {
+    simulate_inner(config, script, Some(budget))
+}
+fn simulate_inner(
+    config: &SimConfig,
+    script: &[ScriptedEvent],
+    budget: Option<&MemoryBudget>,
+) -> Result<SimTrace, SimError> {
     let mut queue = BTreeMap::new();
     let mut seq = 0u64;
     for event in script {
+        if queue.len() >= config.max_queue {
+            return Err(SimError::QueueFull);
+        }
+        if matches!(&event.input, SimInput::Data(data) if data.len() > config.limits.max_buffer_bytes)
+        {
+            return Err(SimError::Buffer(BufferError::LimitExceeded));
+        }
         schedule(
             &mut queue,
             config.max_queue,
@@ -178,8 +199,14 @@ pub fn simulate(config: &SimConfig, script: &[ScriptedEvent]) -> Result<SimTrace
     }
     let mut engine = Engine::new(config.limits);
     let mut decoder = Decoder::new(config.transport, config.limits.max_frame_bytes);
-    let mut buffer = LimitedBuffer::new(config.limits.max_buffer_bytes);
-    let mut output = Actions::default();
+    let mut buffer = match budget {
+        Some(budget) => LimitedBuffer::with_budget(config.limits.max_buffer_bytes, budget),
+        None => LimitedBuffer::new(config.limits.max_buffer_bytes),
+    };
+    let mut output = match budget {
+        Some(budget) => Actions::with_budget(budget),
+        None => Actions::default(),
+    };
     let mut steps = Vec::new();
     let mut now_ms = 0u64;
     while let Some(((at_ms, _), scheduled)) = queue.pop_first() {

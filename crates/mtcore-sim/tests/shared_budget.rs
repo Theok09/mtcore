@@ -116,3 +116,50 @@ fn action_queue_shares_budget_and_backpressure_is_atomic() {
     drop(actions);
     assert_eq!(budget.used(), 4);
 }
+
+#[test]
+fn simulation_shares_budget_with_existing_writer_and_releases_on_error() {
+    use mtcore_protocol::{Action, Event};
+    use mtcore_sim::{ScriptedEvent, SimConfig, SimError, SimInput, simulate_with_budget};
+    let action_bytes = std::mem::size_of::<Action>();
+    let budget = MemoryBudget::new(action_bytes * 2 + 4);
+    let mut writer = TlWriter::with_budget(4, &budget);
+    writer.write_u32(7).unwrap();
+    let config = SimConfig {
+        connect: None,
+        auto_drain: false,
+        ..Default::default()
+    };
+    let script = [
+        ScriptedEvent {
+            at_ms: 0,
+            input: SimInput::Protocol(Event::Start),
+        },
+        ScriptedEvent {
+            at_ms: 1,
+            input: SimInput::Data(vec![4, 0, 0]),
+        },
+    ];
+    assert_eq!(
+        simulate_with_budget(&config, &script, &budget),
+        Err(SimError::Buffer(BufferError::LimitExceeded))
+    );
+    assert_eq!(budget.used(), 4);
+    drop(writer);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn simulation_budget_releases_after_success() {
+    use mtcore_sim::{ScriptedEvent, SimConfig, SimInput, simulate_with_budget};
+    let budget = MemoryBudget::new(8);
+    let config = SimConfig::default();
+    let frame = [4, 0, 0, 0, 1, 2, 3, 4];
+    let script = [ScriptedEvent {
+        at_ms: 0,
+        input: SimInput::Data(frame.to_vec()),
+    }];
+    let trace = simulate_with_budget(&config, &script, &budget).unwrap();
+    assert_eq!(trace.steps[0].items.len(), 1);
+    assert_eq!(budget.used(), 0);
+}
