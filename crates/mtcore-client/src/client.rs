@@ -722,17 +722,44 @@ impl MtProtoClient {
     }
 
     pub(crate) fn read_frame(&mut self) -> Result<Option<Vec<Incoming>>, ClientError> {
+        let at = unix_time().saturating_add(self.clock_offset);
+        let mut decoded: Option<Vec<Incoming>> = None;
+        let mut failure: Option<ClientError> = None;
         loop {
-            match next_frame(&mut self.transport) {
-                Ok(frame) => {
-                    let at = unix_time().saturating_add(self.clock_offset);
-                    let incoming = self.engine.decode_at(&frame, at)?;
-                    if !incoming.is_empty() {
-                        return Ok(Some(incoming));
+            while self.transport.process_next(|item| {
+                if let Item::Frame(data) = item {
+                    if decoded.is_none() && failure.is_none() {
+                        match self.engine.decode_at(data, at) {
+                            Ok(incoming) if !incoming.is_empty() => decoded = Some(incoming),
+                            Ok(_) => {}
+                            Err(error) => failure = Some(ClientError::Engine(error)),
+                        }
                     }
                 }
-                Err(ClientError::Timeout) => return Ok(None),
-                Err(error) => return Err(error),
+            })? {
+                if decoded.is_some() || failure.is_some() {
+                    break;
+                }
+            }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            if let Some(incoming) = decoded {
+                return Ok(Some(incoming));
+            }
+            match self.transport.read_more() {
+                Ok(_) => {}
+                Err(NetworkError::Io(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(ClientError::Network(error)),
             }
         }
     }

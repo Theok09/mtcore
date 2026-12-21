@@ -360,21 +360,45 @@ impl Session {
         let ack = self.ack_entry(unix_time)?;
         let request_id = self.next_message_id(unix_time);
         let request_seq_no = self.sequence_number(content_related);
-        let request = Entry {
-            msg_id: request_id,
-            seq_no: request_seq_no,
-            body: body.to_vec(),
-        };
         match ack {
             None => {
-                let payload = self.seal(request.msg_id, request.seq_no, &request.body, random)?;
+                let payload = self.seal(request_id, request_seq_no, body, random)?;
                 Ok((payload, request_id))
             }
             Some(ack) => {
+                let request = Entry {
+                    msg_id: request_id,
+                    seq_no: request_seq_no,
+                    body: body.to_vec(),
+                };
                 let payload = self.encode_entries(vec![ack, request], random)?;
                 Ok((payload, request_id))
             }
         }
+    }
+
+    pub fn encode_owned(
+        &mut self,
+        body: Vec<u8>,
+        content_related: bool,
+        unix_time: i64,
+        random: &mut dyn RandomSource,
+    ) -> Result<(Vec<u8>, i64), SessionError> {
+        let ack = self.ack_entry(unix_time)?;
+        let request_id = self.next_message_id(unix_time);
+        let request_seq_no = self.sequence_number(content_related);
+        let payload = match ack {
+            Some(ack) => {
+                let request = Entry {
+                    msg_id: request_id,
+                    seq_no: request_seq_no,
+                    body,
+                };
+                self.encode_entries(vec![ack, request], random)?
+            }
+            None => self.seal_owned(request_id, request_seq_no, body, random)?,
+        };
+        Ok((payload, request_id))
     }
 
     fn encode_entries(
@@ -418,6 +442,17 @@ impl Session {
         });
     }
 
+    fn remember_owned(&mut self, msg_id: i64, seq_no: i32, body: Vec<u8>) {
+        while self.outbox.len() >= OUTBOX_LIMIT {
+            self.outbox.pop_front();
+        }
+        self.outbox.push_back(Outgoing {
+            msg_id,
+            seq_no,
+            body,
+        });
+    }
+
     pub fn resend(
         &mut self,
         msg_id: i64,
@@ -445,6 +480,30 @@ impl Session {
         body: &[u8],
         random: &mut dyn RandomSource,
     ) -> Result<Vec<u8>, SessionError> {
+        let payload = self.build_payload(msg_id, seq_no, body, random)?;
+        self.remember(msg_id, seq_no, body);
+        Ok(payload)
+    }
+
+    fn seal_owned(
+        &mut self,
+        msg_id: i64,
+        seq_no: i32,
+        body: Vec<u8>,
+        random: &mut dyn RandomSource,
+    ) -> Result<Vec<u8>, SessionError> {
+        let payload = self.build_payload(msg_id, seq_no, &body, random)?;
+        self.remember_owned(msg_id, seq_no, body);
+        Ok(payload)
+    }
+
+    fn build_payload(
+        &mut self,
+        msg_id: i64,
+        seq_no: i32,
+        body: &[u8],
+        random: &mut dyn RandomSource,
+    ) -> Result<Vec<u8>, SessionError> {
         let base = 8 + 8 + 8 + 4 + 4 + body.len();
         let padding = padding_length(base, random)?;
         let header = AUTH_KEY_ID_BYTES + MESSAGE_KEY_BYTES;
@@ -465,7 +524,6 @@ impl Session {
         ige_encrypt(&aes_key, &aes_iv, &mut payload[header..])?;
         payload[..AUTH_KEY_ID_BYTES].copy_from_slice(&self.auth_key.id().to_le_bytes());
         payload[AUTH_KEY_ID_BYTES..header].copy_from_slice(&msg_key);
-        self.remember(msg_id, seq_no, body);
         Ok(payload)
     }
 

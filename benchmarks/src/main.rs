@@ -242,6 +242,41 @@ fn main() {
     }
     let total: Duration = samples.iter().sum();
     report("session open 128B", payloads.len() as u32, total);
+    let large_body = vec![0x5au8; 4096];
+    let mut large_random = SeededRandom::from_seed([13u8; 32]);
+    let mut large_session = Session::new(auth_key.clone(), 9, 11).expect("session");
+    let mut large_payloads = Vec::with_capacity(2_000);
+    for index in 0..2_000 {
+        let (sealed, _) = large_session
+            .encode_single(&large_body, true, 1_783_000_000 + index, &mut large_random)
+            .expect("encode");
+        large_payloads.push(sealed);
+    }
+    let mut peer = Session::new(auth_key.clone(), 9, 11).expect("session");
+    let start = Instant::now();
+    for payload in &large_payloads {
+        std::hint::black_box(peer.decode(payload).is_ok());
+    }
+    let elapsed = start.elapsed();
+    println!(
+        "{:<30} {:>10.1} MB/s",
+        "session open 4KiB",
+        (large_payloads.len() as f64 * large_body.len() as f64) / elapsed.as_secs_f64() / 1e6
+    );
+    let start = Instant::now();
+    for _ in 0..large_payloads.len() {
+        let (sealed, _) = large_session
+            .encode_single(&large_body, true, 1_790_000_000, &mut large_random)
+            .expect("encode");
+        std::hint::black_box(sealed);
+    }
+    let elapsed = start.elapsed();
+    println!(
+        "{:<30} {:>10.1} MB/s",
+        "session seal 4KiB",
+        (large_payloads.len() as f64 * large_body.len() as f64) / elapsed.as_secs_f64() / 1e6
+    );
+
     println!(
         "{:<30} p50 {:>7.3} p95 {:>7.3} p99 {:>7.3} us",
         "open latency",
@@ -344,6 +379,16 @@ fn main() {
     measure_allocations("session open allocations", 2_000, || {
         payload_index = (payload_index + 1) % payloads.len();
         std::hint::black_box(open_session.decode(&payloads[payload_index]).is_ok());
+    });
+    let mut owned_session = Session::new(auth_key.clone(), 7, 11).expect("session");
+    let bodies: Vec<Vec<u8>> = (0..2_000).map(|_| body.clone()).collect();
+    let mut bodies = bodies.into_iter();
+    measure_allocations("session seal owned allocations", 2_000, || {
+        let next = bodies.next().unwrap_or_default();
+        let (sealed, _) = owned_session
+            .encode_owned(next, true, 1_783_000_000, &mut random)
+            .expect("encode");
+        std::hint::black_box(sealed);
     });
     measure_allocations("schema decode allocations", 2_000, || {
         std::hint::black_box(schema.decode(&dc_options).expect("decode"));
