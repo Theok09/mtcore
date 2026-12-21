@@ -16,4 +16,17 @@ Resource exhaustion:
 - Engine output is bounded by `max_pending_actions`; transitions are atomic under backpressure and allocation failure. The adapter must clear or drain output to recover from backpressure.
 - The simulator bounds scheduled events and total steps, uses checked virtual time arithmetic, and bounds input buffering. Malformed scripts return typed errors rather than looping unboundedly.
 
-Phase 01 does not authenticate peers, encrypt or decrypt payloads, protect confidentiality or integrity beyond transport CRC32, implement replay protection, or validate MTProto message structure. Transport CRC32 detects accidental corruption and is not a security authenticator. Quick-ack tokens and their association are higher-layer responsibilities. Do not use this workspace to protect sensitive production traffic.
+The Phase 01 core (TL, framing, buffer, lifecycle kernel, simulator) does not authenticate peers, encrypt or decrypt payloads, protect confidentiality or integrity beyond transport CRC32, implement replay protection, or validate MTProto message structure. Transport CRC32 detects accidental corruption and is not a security authenticator.
+
+The MTProto layers added later change part of that picture, with limits:
+
+- The server is authenticated only through the pinned RSA public key and the shared secret derived by Diffie-Hellman; there is no certificate chain, no key transparency, and the test and production keys are caller-supplied data. A wrong or swapped key causes a failed handshake rather than a trusted fallback.
+- Client-to-server and server-to-client payloads are encrypted with AES-256-IGE and integrity-checked only by the 128-bit `msg_key` derived from `SHA256`. This is the protocol's own construction, not an AEAD; `mtcore-crypto` does not add authenticated encryption, constant-time guarantees beyond its dependencies, or a separate MAC.
+- Authorization keys are permanent keys, not temporary ones, so there is no forward secrecy. A leaked 256-byte key decrypts past traffic and a leaked key file compromises the account's sessions.
+- Replay protection keeps the last 64 server `msg_id` values and rejects duplicates, but performs no time-window validation and does not persist the window across restarts.
+- The session metadata and authorization key can be exported as raw bytes for persistence; nothing in this workspace encrypts them at rest.
+- User authentication, two-factor SRP checks, and rate-limit or flood-wait policy are outside the workspace. `MtProtoClient` surfaces `FLOOD_WAIT`-style errors to the caller instead of sleeping or retrying.
+- A malicious peer can still exhaust CPU: the first handshake validates a 2048-bit safe prime unless it matches the pinned known prime, which is expensive by design, and RSA/DH exponentiation is not rate-limited.
+- Queued updates, pending acknowledgements and decoded service messages allocate outside any shared budget; the acknowledgement list is capped at 8192 ids and the update queue at 64 entries.
+
+Do not use this workspace to protect sensitive production traffic.
