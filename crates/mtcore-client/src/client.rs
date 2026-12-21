@@ -1,25 +1,25 @@
-use crate::config::{Config, ConfigError, parse_config};
-use crate::{NetworkError, TcpTransport};
+use crate::dc::{Config, ConfigError, parse_config};
+use crate::rpc::{InitConnection, migration_target, wrap_query};
+use crate::scheduler::RetryScheduler;
+use crate::updates::UpdateQueue;
 use mtcore_crypto::{CryptoError, RandomSource, RsaPublicKey, SeededRandom, SystemRandom};
 use mtcore_framing::{Item, Transport};
-use mtcore_mtproto::{
+use mtcore_network::{NetworkError, TcpTransport};
+use mtcore_protocol::{
     AuthKey, DifferenceSummary, Handshake, HandshakeError, HandshakeMode, Incoming, Outcome,
     Session, SessionError, SessionState, UnencryptedError, UnencryptedMessage, UpdateError,
     UpdateState, check_password_request, get_difference_request, get_state_request, parse_state,
     send_code_request, sign_in_request, summarize_difference,
 };
 use mtcore_schema::Schema;
+use mtcore_storage::{StoredSession, seal};
 use mtcore_types::{MemoryBudget, ResourceLimits};
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PING: u32 = 0x7abe_77ec;
 const GET_CONFIG: u32 = 0xc4f9_186b;
-const INVOKE_WITH_LAYER: u32 = 0xda9b_0d0d;
-const INIT_CONNECTION: u32 = 0xc1cd_5ea9;
 const PONG: u32 = 0x3477_73c5;
-const MAX_QUEUED_UPDATES: usize = 64;
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -99,18 +99,6 @@ impl From<UnencryptedError> for ClientError {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct InitConnection<'a> {
-    pub layer: i32,
-    pub api_id: i32,
-    pub device_model: &'a str,
-    pub system_version: &'a str,
-    pub app_version: &'a str,
-    pub system_lang_code: &'a str,
-    pub lang_pack: &'a str,
-    pub lang_code: &'a str,
-}
-
 #[derive(Debug, Clone)]
 pub struct ResumeState {
     pub auth_key: AuthKey,
@@ -143,7 +131,7 @@ pub struct MtProtoClient {
     auth_key: AuthKey,
     server_time: i32,
     clock_offset: i64,
-    updates: VecDeque<Vec<u8>>,
+    updates: UpdateQueue,
     random: SeededRandom,
     max_attempts: u32,
     dc: i32,
@@ -188,7 +176,7 @@ impl MtProtoClient {
                 auth_key: resume.auth_key.clone(),
                 server_time: resume.server_time,
                 clock_offset: 0,
-                updates: VecDeque::new(),
+                updates: UpdateQueue::default(),
                 random: SeededRandom::from_system()
                     .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
                 max_attempts,
@@ -254,7 +242,7 @@ impl MtProtoClient {
             auth_key,
             server_time,
             clock_offset,
-            updates: VecDeque::new(),
+            updates: UpdateQueue::default(),
             random: SeededRandom::from_system()
                 .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
             max_attempts,
@@ -282,15 +270,14 @@ impl MtProtoClient {
     }
 
     pub fn save(&self, secret: &[u8]) -> Result<Vec<u8>, ClientError> {
-        let stored = crate::store::StoredSession {
+        let stored = StoredSession {
             auth_key: self.auth_key.clone(),
             session: self.session.state(),
             dc: self.dc,
             server_time: self.server_time,
         };
         let mut random = SystemRandom::new();
-        crate::store::seal(secret, &stored, &mut random)
-            .map_err(|_| ClientError::Crypto(CryptoError::Entropy))
+        seal(secret, &stored, &mut random).map_err(|_| ClientError::Crypto(CryptoError::Entropy))
     }
 
     pub fn auth_key(&self) -> &AuthKey {
@@ -314,7 +301,11 @@ impl MtProtoClient {
     }
 
     pub fn next_update(&mut self) -> Option<Vec<u8>> {
-        self.updates.pop_front()
+        self.updates.pop()
+    }
+
+    pub fn dropped_updates(&self) -> u64 {
+        self.updates.dropped()
     }
 
     pub fn invoke(&mut self, body: &[u8]) -> Result<Vec<u8>, ClientError> {
@@ -387,22 +378,7 @@ impl MtProtoClient {
         query: &[u8],
         init: &InitConnection<'_>,
     ) -> Result<Vec<u8>, ClientError> {
-        let limit = 512usize.saturating_add(query.len());
-        let mut writer = mtcore_tl::TlWriter::new(limit);
-        writer
-            .write_u32(INVOKE_WITH_LAYER)
-            .and_then(|()| writer.write_i32(init.layer))
-            .and_then(|()| writer.write_u32(INIT_CONNECTION))
-            .and_then(|()| writer.write_i32(init.api_id))
-            .and_then(|()| writer.write_str(init.device_model))
-            .and_then(|()| writer.write_str(init.system_version))
-            .and_then(|()| writer.write_str(init.app_version))
-            .and_then(|()| writer.write_str(init.system_lang_code))
-            .and_then(|()| writer.write_str(init.lang_pack))
-            .and_then(|()| writer.write_str(init.lang_code))
-            .and_then(|()| writer.write_raw(query))
-            .map_err(|error| ClientError::Session(SessionError::Encoding(error)))?;
-        let body = writer.into_vec();
+        let body = wrap_query(init, query)?;
         self.round_trip(&body, true)
     }
 
@@ -422,7 +398,7 @@ impl MtProtoClient {
     pub fn get_future_salts(
         &mut self,
         count: i32,
-    ) -> Result<Vec<mtcore_mtproto::FutureSalt>, ClientError> {
+    ) -> Result<Vec<mtcore_protocol::FutureSalt>, ClientError> {
         let mut request = Vec::with_capacity(8);
         request.extend_from_slice(&0xb921_bd04u32.to_le_bytes());
         request.extend_from_slice(&count.to_le_bytes());
@@ -448,12 +424,13 @@ impl MtProtoClient {
         if self.closed {
             return Err(ClientError::Closed);
         }
-        let mut attempt = 0u32;
+        let mut scheduler = RetryScheduler::new(self.max_attempts);
         loop {
-            attempt += 1;
+            scheduler.begin_attempt();
+            let shifted = self.now_with_shift(scheduler.clock_shift());
             let (payload, request_id) =
                 self.session
-                    .encode_single(body, content_related, self.now(), &mut self.random)?;
+                    .encode_single(body, content_related, shifted, &mut self.random)?;
             self.transport.send(&payload, &[], false)?;
             let mut resend = false;
             loop {
@@ -485,11 +462,7 @@ impl MtProtoClient {
                             bad_message_id,
                             error_code,
                         } if bad_message_id == request_id => {
-                            match error_code {
-                                16 => self.clock_offset = self.clock_offset.saturating_add(1),
-                                17 => self.clock_offset = self.clock_offset.saturating_sub(1),
-                                _ => {}
-                            }
+                            scheduler.on_bad_message(error_code);
                             resend = true;
                         }
                         Incoming::BadServerSalt {
@@ -513,7 +486,7 @@ impl MtProtoClient {
             if !resend {
                 continue;
             }
-            if attempt >= self.max_attempts {
+            if !scheduler.can_retry() {
                 return Err(ClientError::RetriesExhausted);
             }
         }
@@ -523,13 +496,14 @@ impl MtProtoClient {
         unix_time().saturating_add(self.clock_offset)
     }
 
+    fn now_with_shift(&self, shift: i64) -> i64 {
+        self.now().saturating_add(shift)
+    }
+
     fn consume(&mut self, incoming: Incoming) -> Result<(), ClientError> {
         match incoming {
             Incoming::Update { body } => {
-                if self.updates.len() == MAX_QUEUED_UPDATES {
-                    self.updates.pop_front();
-                }
-                self.updates.push_back(body);
+                self.updates.push(body);
                 Ok(())
             }
             Incoming::Ping {
@@ -555,7 +529,7 @@ impl MtProtoClient {
         body.extend_from_slice(&ping_id.to_le_bytes());
         let mut random = SystemRandom::new();
         let payload = self.session.encode(
-            &[mtcore_mtproto::Message::new(&body, false)],
+            &[mtcore_protocol::Message::new(&body, false)],
             self.now(),
             &mut random,
         )?;
@@ -578,15 +552,6 @@ impl MtProtoClient {
         self.transport.close().map_err(NetworkError::Io)?;
         Ok(())
     }
-}
-
-pub fn migration_target(message: &str) -> Option<i32> {
-    for prefix in ["PHONE_MIGRATE_", "NETWORK_MIGRATE_", "FILE_MIGRATE_"] {
-        if let Some(value) = message.strip_prefix(prefix) {
-            return value.trim().parse::<i32>().ok();
-        }
-    }
-    None
 }
 
 fn next_frame(transport: &mut TcpTransport) -> Result<Vec<u8>, ClientError> {

@@ -1,4 +1,4 @@
-use mtcore_network::{ConfigError, DcOption, parse_config, parse_dc_options};
+use mtcore_client::{ConfigError, DcOption, parse_config, parse_dc_options};
 use mtcore_schema::Value;
 use mtcore_schema::fixture::encode_fixture_with;
 
@@ -81,7 +81,7 @@ fn parses_a_full_config_body() {
 #[test]
 fn rejects_payloads_that_are_not_configs() {
     assert_eq!(
-        mtcore_network::Config::from_value(&Value::Int(1)),
+        mtcore_client::Config::from_value(&Value::Int(1)),
         Err(ConfigError::NotConfig)
     );
     assert!(matches!(

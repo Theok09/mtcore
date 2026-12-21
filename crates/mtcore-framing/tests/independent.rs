@@ -12,7 +12,7 @@ fn from_hex(text: &str) -> Vec<u8> {
 
 #[test]
 fn matches_telethon_transport_envelopes() {
-    let fixtures = include_str!("../../../specifications/fixtures/telethon-framing-1.46.0.txt");
+    let fixtures = include_str!("../../../docs/fixtures/telethon-framing-1.46.0.txt");
     for line in fixtures.lines() {
         let mut fields = line.split_whitespace();
         let transport = match fields.next().unwrap() {
@@ -37,8 +37,7 @@ fn matches_telethon_transport_envelopes() {
 
 #[test]
 fn full_sequence_matches_telethon_across_multiple_frames() {
-    let fixtures =
-        include_str!("../../../specifications/fixtures/telethon-full-sequence-1.46.0.txt");
+    let fixtures = include_str!("../../../docs/fixtures/telethon-full-sequence-1.46.0.txt");
     let mut encoder = Encoder::new(Transport::Full, 1024);
     let mut decoder = Decoder::new(Transport::Full, 1024);
     for (index, line) in fixtures.lines().enumerate() {

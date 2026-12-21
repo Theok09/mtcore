@@ -9,7 +9,6 @@ license.workspace = true
 mtcore-buffer = { version = "0.1.0", path = "../mtcore-buffer" }
 mtcore-framing = { version = "0.1.0", path = "../mtcore-framing" }
 mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
-mtcore-protocol = { version = "0.1.0", path = "../mtcore-protocol" }
 
 [dev-dependencies]
 mtcore-tl = { version = "0.1.0", path = "../mtcore-tl" }

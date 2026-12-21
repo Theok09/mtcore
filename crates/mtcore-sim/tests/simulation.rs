@@ -1,5 +1,5 @@
 use mtcore_framing::{Encoder, Transport};
-use mtcore_protocol::{Action, EngineError, Event, State};
+use mtcore_sim::lifecycle::{Action, EngineError, Event, State};
 use mtcore_sim::{
     ConnectScript, ScriptedEvent, SimConfig, SimError, SimInput, SimItem, SimStep, simulate,
 };

@@ -12,7 +12,7 @@ fn from_hex(text: &str) -> Vec<u8> {
 
 #[test]
 fn matches_telethon_tl_bytes() {
-    let fixtures = include_str!("../../../specifications/fixtures/telethon-tl-1.46.0.txt");
+    let fixtures = include_str!("../../../docs/fixtures/telethon-tl-1.46.0.txt");
     for line in fixtures.lines() {
         let (size, hex) = line.split_once(' ').unwrap();
         let payload = vec![0x5a; size.parse::<usize>().unwrap()];

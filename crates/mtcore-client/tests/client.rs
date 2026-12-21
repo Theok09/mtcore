@@ -1,9 +1,9 @@
 mod support;
 
+use mtcore_client::{ClientConfig, ClientError, MtProtoClient};
 use mtcore_crypto::{sha1, sha256};
 use mtcore_framing::Transport;
-use mtcore_mtproto::AuthKey;
-use mtcore_network::{ClientConfig, ClientError, MtProtoClient};
+use mtcore_protocol::AuthKey;
 use mtcore_types::{MemoryBudget, ResourceLimits};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -552,7 +552,7 @@ fn resumes_a_saved_session_without_a_handshake() {
     let mut client = MtProtoClient::connect(config()).expect("connect");
     assert_eq!(client.invoke(&[1, 2, 3, 4]).unwrap(), vec![1, 1, 1, 4]);
     let saved = client.save(b"session secret").expect("save");
-    let stored = mtcore_network::open_stored_session(b"session secret", &saved).expect("open");
+    let stored = mtcore_storage::open(b"session secret", &saved).expect("open");
     assert_eq!(stored.session, client.session().state());
     assert_eq!(stored.dc, 2);
     let (auth_key, salt, session_id) = first.join().unwrap();
@@ -592,7 +592,7 @@ fn resumes_a_saved_session_without_a_handshake() {
     });
     let mut resumed = MtProtoClient::connect(ClientConfig {
         address,
-        resume: Some(mtcore_network::ResumeState {
+        resume: Some(mtcore_client::ResumeState {
             auth_key: stored.auth_key.clone(),
             session: stored.session,
             dc: stored.dc,

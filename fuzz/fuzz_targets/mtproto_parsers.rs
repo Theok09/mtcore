@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use mtcore_mtproto::{
+use mtcore_protocol::{
     decompress, parse_password, parse_sent_code, parse_state, summarize_difference,
 };
 use mtcore_schema::Schema;

@@ -1,6 +1,6 @@
+use mtcore_client::{ClientConfig, InitConnection, MtProtoClient};
 use mtcore_crypto::RsaPublicKey;
 use mtcore_framing::Transport;
-use mtcore_network::{ClientConfig, InitConnection, MtProtoClient};
 use mtcore_types::{MemoryBudget, ResourceLimits};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;

@@ -161,11 +161,11 @@ Run at least `cargo fmt --all -- --check`, `cargo test --workspace --locked`, an
 Maintain these files or equivalent clearly linked documents:
 
 - `README.md`: actual capabilities, exclusions, commands, and status.
-- `specifications/architecture.md`: crate boundaries, data flow, ownership, runtime and platform assumptions.
-- `specifications/invariants.md`: state, parser, time, resource, and failure invariants.
-- `specifications/threat-model.md`: untrusted inputs, resource exhaustion, trust boundaries, limitations, and no claim of authentication/confidentiality in this phase.
-- `specifications/phase-01-acceptance.md`: each criterion marked pass, fail, or unverified with actual evidence.
-- `specifications/adr/`: meaningful decisions, alternatives, consequences and status; avoid ADRs for trivial edits.
+- `docs/architecture.md`: crate boundaries, data flow, ownership, runtime and platform assumptions.
+- `docs/invariants.md`: state, parser, time, resource, and failure invariants.
+- `docs/threat-model.md`: untrusted inputs, resource exhaustion, trust boundaries, limitations, and no claim of authentication/confidentiality in this phase.
+- `docs/phase-01-acceptance.md`: each criterion marked pass, fail, or unverified with actual evidence.
+- `docs/adr/`: meaningful decisions, alternatives, consequences and status; avoid ADRs for trivial edits.
 - `CONTRIBUTING.md` and `SECURITY.md`: actionable project-specific instructions without pretending a reporting channel exists if none has been supplied.
 
 Write project documentation in English. Explain APIs and invariants in Markdown rather than Rust comments. Do not invent a license or security-reporting address: if absent, record the decision as pending.

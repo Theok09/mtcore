@@ -1,246 +1,40 @@
 #![forbid(unsafe_code)]
-use mtcore_types::ResourceLimits;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
-    Idle,
-    Connecting,
-    Connected,
-    Closed,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Event {
-    Start,
-    Connected,
-    ConnectionFailed,
-    Timeout { id: u64 },
-    Close,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    Connect,
-    Disconnect,
-    ScheduleTimer { id: u64, after_ms: u64 },
-    CancelTimer { id: u64 },
-    NotifyConnected,
-    NotifyClosed,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EngineError {
-    InvalidTransition,
-    Backpressure,
-    AllocationFailed,
-    TimerIdExhausted,
-}
-#[derive(Debug, Default)]
-pub struct Actions {
-    items: Vec<Action>,
-    reservation: Option<mtcore_types::Reservation>,
-}
-impl Actions {
-    pub fn with_budget(budget: &mtcore_types::MemoryBudget) -> Self {
-        Self {
-            items: Vec::new(),
-            reservation: Some(budget.reservation()),
-        }
-    }
-    pub fn as_slice(&self) -> &[Action] {
-        &self.items
-    }
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-    pub fn clear(&mut self) {
-        self.items.clear();
-        if let Some(reservation) = &mut self.reservation {
-            let _ = reservation.shrink(reservation.len());
-        }
-    }
-}
-#[derive(Debug)]
-pub struct Engine {
-    state: State,
-    limits: ResourceLimits,
-    timer_id: u64,
-}
-impl Engine {
-    pub fn new(limits: ResourceLimits) -> Self {
-        Self {
-            state: State::Idle,
-            limits,
-            timer_id: 0,
-        }
-    }
-    pub fn state(&self) -> State {
-        self.state
-    }
-    pub fn step(&mut self, event: Event, output: &mut Actions) -> Result<(), EngineError> {
-        let mut actions = [Action::Connect; 3];
-        let count;
-        let next;
-        let timer_id;
-        match (self.state, event) {
-            (State::Idle, Event::Start) => {
-                let id = self
-                    .timer_id
-                    .checked_add(1)
-                    .ok_or(EngineError::TimerIdExhausted)?;
-                next = State::Connecting;
-                actions[0] = Action::Connect;
-                actions[1] = Action::ScheduleTimer {
-                    id,
-                    after_ms: 10_000,
-                };
-                count = 2;
-                timer_id = id;
-            }
-            (State::Idle, Event::Close) => {
-                next = State::Closed;
-                actions[0] = Action::NotifyClosed;
-                count = 1;
-                timer_id = self.timer_id;
-            }
-            (State::Connecting, Event::Connected) => {
-                next = State::Connected;
-                actions[0] = Action::CancelTimer { id: self.timer_id };
-                actions[1] = Action::NotifyConnected;
-                count = 2;
-                timer_id = self.timer_id;
-            }
-            (State::Connecting, Event::ConnectionFailed) => {
-                next = State::Closed;
-                actions[0] = Action::CancelTimer { id: self.timer_id };
-                actions[1] = Action::NotifyClosed;
-                count = 2;
-                timer_id = self.timer_id;
-            }
-            (State::Connecting, Event::Timeout { id }) if id == self.timer_id => {
-                next = State::Closed;
-                actions[0] = Action::Disconnect;
-                actions[1] = Action::NotifyClosed;
-                count = 2;
-                timer_id = self.timer_id;
-            }
-            (State::Connecting, Event::Timeout { .. }) => {
-                next = self.state;
-                count = 0;
-                timer_id = self.timer_id;
-            }
-            (State::Connecting, Event::Close) => {
-                next = State::Closed;
-                actions[0] = Action::CancelTimer { id: self.timer_id };
-                actions[1] = Action::Disconnect;
-                actions[2] = Action::NotifyClosed;
-                count = 3;
-                timer_id = self.timer_id;
-            }
-            (State::Connected, Event::ConnectionFailed) => {
-                next = State::Closed;
-                actions[0] = Action::NotifyClosed;
-                count = 1;
-                timer_id = self.timer_id;
-            }
-            (State::Connected, Event::Close) => {
-                next = State::Closed;
-                actions[0] = Action::Disconnect;
-                actions[1] = Action::NotifyClosed;
-                count = 2;
-                timer_id = self.timer_id;
-            }
-            (State::Connected, Event::Timeout { .. }) => {
-                next = self.state;
-                count = 0;
-                timer_id = self.timer_id;
-            }
-            (State::Closed, Event::Connected) => {
-                next = State::Closed;
-                actions[0] = Action::Disconnect;
-                count = 1;
-                timer_id = self.timer_id;
-            }
-            (State::Closed, Event::ConnectionFailed) => {
-                next = State::Closed;
-                count = 0;
-                timer_id = self.timer_id;
-            }
-            (State::Closed, Event::Timeout { .. }) => {
-                next = State::Closed;
-                count = 0;
-                timer_id = self.timer_id;
-            }
-            (State::Closed, Event::Close) => {
-                next = State::Closed;
-                count = 0;
-                timer_id = self.timer_id;
-            }
-            _ => return Err(EngineError::InvalidTransition),
-        }
-        if output
-            .items
-            .len()
-            .checked_add(count)
-            .filter(|n| *n <= self.limits.max_pending_actions)
-            .is_none()
-        {
-            return Err(EngineError::Backpressure);
-        }
-        let charge = count
-            .checked_mul(std::mem::size_of::<Action>())
-            .ok_or(EngineError::Backpressure)?;
-        if let Some(reservation) = &mut output.reservation {
-            reservation
-                .try_grow(charge)
-                .map_err(|_| EngineError::Backpressure)?;
-        }
-        if output.items.try_reserve(count).is_err() {
-            if let Some(reservation) = &mut output.reservation {
-                let _ = reservation.shrink(charge);
-            }
-            return Err(EngineError::AllocationFailed);
-        }
-        output.items.extend_from_slice(&actions[..count]);
-        self.state = next;
-        self.timer_id = timer_id;
-        Ok(())
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn backpressure_is_atomic() {
-        let limits = ResourceLimits {
-            max_pending_actions: 1,
-            ..Default::default()
-        };
-        let mut e = Engine::new(limits);
-        let mut a = Actions::default();
-        assert_eq!(e.step(Event::Start, &mut a), Err(EngineError::Backpressure));
-        assert_eq!(e.state(), State::Idle);
-        assert!(a.as_slice().is_empty());
-    }
-    #[test]
-    fn old_timer_ignored() {
-        let mut e = Engine::new(Default::default());
-        let mut a = Actions::default();
-        e.step(Event::Start, &mut a).unwrap();
-        a.clear();
-        e.step(Event::Timeout { id: 99 }, &mut a).unwrap();
-        assert_eq!(e.state(), State::Connecting);
-        assert!(a.as_slice().is_empty());
-    }
-    #[test]
-    fn zero_capacity_rejects_actions() {
-        let limits = ResourceLimits {
-            max_pending_actions: 0,
-            ..Default::default()
-        };
-        let mut e = Engine::new(limits);
-        let mut a = Actions::default();
-        assert_eq!(e.step(Event::Start, &mut a), Err(EngineError::Backpressure));
-        assert_eq!(e.state(), State::Idle);
-        assert!(a.is_empty());
-    }
-}
+
+mod auth;
+mod gzip;
+mod login;
+mod session;
+mod tl;
+mod unencrypted;
+mod updates;
+
+pub use auth::{
+    AuthKey, Handshake, HandshakeError, HandshakeMode, HandshakeState, Outcome,
+    bind_auth_key_inner, decrypt_bind_message, encrypt_bind_message,
+};
+pub use gzip::{DEFAULT_DECOMPRESSED_LIMIT, GzipError, decompress};
+pub use login::{
+    CodeDelivery, LoginError, PasswordParameters, SentCode, check_password_request,
+    get_password_request, parse_authorization, parse_password, parse_sent_code, send_code_request,
+    sign_in_request,
+};
+pub use session::{FutureSalt, Incoming, Message, Session, SessionError, SessionState};
+pub use tl::{
+    BAD_MSG_NOTIFICATION, BAD_SERVER_SALT, FUTURE_SALTS, GZIP_PACKED, MSG_CONTAINER, MSGS_ACK,
+    NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, UPDATE_SHORT,
+    UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG, VECTOR,
+};
+pub use unencrypted::{UnencryptedError, UnencryptedMessage};
+pub use updates::{
+    DifferenceSummary, UpdateError, UpdateState, difference_constructor, difference_is_empty,
+    difference_is_slice, difference_is_too_long, get_difference_request, get_state_request,
+    is_updates_too_long, parse_state, state_from_value, summarize_difference,
+};
+
+pub const AUTH_KEY_BYTES: usize = 256;
+pub const AUTH_KEY_ID_BYTES: usize = 8;
+pub const MESSAGE_KEY_BYTES: usize = 16;
+pub const UNENCRYPTED_HEADER_BYTES: usize = 20;
+pub const MIN_PADDING_BYTES: usize = 12;
+pub const MAX_PADDING_BYTES: usize = 1024;
+pub const MAX_CONTAINER_MESSAGES: usize = 1024;

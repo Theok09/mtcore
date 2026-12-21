@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
+
+pub mod lifecycle;
+use crate::lifecycle::{Action, Actions, Engine, EngineError, Event, State};
 use mtcore_buffer::{BufferError, LimitedBuffer};
 use mtcore_framing::{Decode, Decoder, FrameError, Item, Transport};
-use mtcore_protocol::{Action, Actions, Engine, EngineError, Event, State};
 use mtcore_types::{MemoryBudget, ResourceLimits};
 use std::collections::BTreeMap;
 

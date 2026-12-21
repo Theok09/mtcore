@@ -4,7 +4,7 @@ An experimental Rust foundation for MTProto, structured as a sans-I/O workspace.
 
 ## Performance
 
-A 128-byte message costs about 1.3 microseconds to seal and 1.2 microseconds to open on an M-series laptop with hardware AES enabled (`.cargo/config.toml` sets the `aes_armv8` flag, which is runtime-detected). Reproduce with `cargo run --release -p mtcore-mtproto --example session_throughput`; details and earlier numbers are in [MTProto layers](specifications/mtproto-layers.md).
+A 128-byte message costs about 1.3 microseconds to seal and 1.2 microseconds to open on an M-series laptop with hardware AES enabled (`.cargo/config.toml` sets the `aes_armv8` flag, which is runtime-detected). Reproduce with `cargo run --release -p mtcore-mtproto --example session_throughput`; details and earlier numbers are in [MTProto layers](docs/mtproto-layers.md).
 
 ## Workspace
 
@@ -13,7 +13,6 @@ A 128-byte message costs about 1.3 microseconds to seal and 1.2 microseconds to 
 - `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. It carries no schema; recursive decoding lives in `mtcore-schema`.
 - `mtcore-schema`: a dependency-free JSON parser for the vendored TL schema, a constructor registry, and a bounded decoder that turns TL bytes into a typed value tree.
 - `mtcore-framing`: abridged, intermediate, padded intermediate, and full transport framing, quick-ack recognition, transport errors, and CRC32.
-- `mtcore-protocol`: a deterministic, synchronous connection lifecycle event/action kernel with atomic transitions.
 - `mtcore-crypto`: SHA-1/256/512, HMAC, PBKDF2-HMAC-SHA512, AES-256-IGE and CTR, Telegram `RSA_PAD` public-key encryption, modular exponentiation, primality, 64-bit semiprime factorization and the SRP client proof.
 - `mtcore-mtproto`: unencrypted message envelopes, the authorization-key handshake state machine, and the encrypted session with service-message and RPC decoding.
 - `mtcore-network`: a blocking native TCP transport adapter using the core framing and shared logical-byte budget, plus `MtProtoClient`, which runs the handshake and encrypted requests over that transport.
@@ -26,14 +25,16 @@ cargo test --workspace --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo bench --workspace --locked
-cargo run --locked -p mtcore-network --example test_dc_handshake
+cargo run --locked -p mtcore-inspector
+cargo run --release -p mtcore-protocol --example session_throughput
+cargo run --locked -p mtcore-client --example test_dc_handshake
 ```
 
 Set `MTCORE_API_ID` to also exercise an API-level query after the handshake; `MTCORE_TEMPORARY_KEY=86400` requests a temporary authorization key and `MTCORE_OBFUSCATE=1` selects the obfuscated transport (not yet verified against a live DC).
 
 ## Status
 
-Phase 01 is a foundation in progress, not a complete or production-ready phase. Implemented and locally verified: TL primitives and boundary/property tests, framing envelopes and independent CRC fixtures, bounded buffer integration, protocol transition table and tests, virtual-time simulator, benchmark harness, and short fuzz smoke runs. The MTProto layers on top of it — authorization-key handshake, MTProto 2.0 sessions, service messages and RPC correlation — are implemented and covered by local tests plus a byte-exact replay of the official handshake sample; see [MTProto layers](specifications/mtproto-layers.md). A filtered workspace Miri run, advisory and license checks, and cross-platform CI have passed. Sustained fuzzing and full Telegram interoperability remain unverified. See [acceptance status](specifications/phase-01-acceptance.md), [architecture](specifications/architecture.md), [invariants](specifications/invariants.md), [threat model](specifications/threat-model.md), and [benchmarks](specifications/benchmarks.md). Implementations are not independently audited.
+Phase 01 is a foundation in progress, not a complete or production-ready phase. Implemented and locally verified: TL primitives and boundary/property tests, framing envelopes and independent CRC fixtures, bounded buffer integration, protocol transition table and tests, virtual-time simulator, benchmark harness, and short fuzz smoke runs. The MTProto layers on top of it — authorization-key handshake, MTProto 2.0 sessions, service messages and RPC correlation — are implemented and covered by local tests plus a byte-exact replay of the official handshake sample; see [MTProto layers](docs/mtproto-layers.md). A filtered workspace Miri run, advisory and license checks, and cross-platform CI have passed. Sustained fuzzing and full Telegram interoperability remain unverified. See [acceptance status](docs/phase-01-acceptance.md), [architecture](docs/architecture.md), [invariants](docs/invariants.md), [threat model](docs/threat-model.md), and [benchmarks](docs/benchmarks.md). Implementations are not independently audited.
 
 ## Fuzzing
 
@@ -51,4 +52,4 @@ The project uses the existing `MIT OR Apache-2.0` package license designation. D
 
 A separate, optional [Telethon-based experiment](experiments/telegram-test-dc/README.md) can connect to Telegram test DC 2 and, only when explicitly requested, log in or send a message to the test account itself. It is not integrated with the Rust core.
 
-The native [TCP transport adapter](specifications/network-adapter.md) has loopback tests, and `MtProtoClient` completes an authorization-key handshake, encrypted `ping`, and `get_future_salts` against Telegram test DC 2. No user login, persistent session recovery or multi-DC support exists yet.
+The native [TCP transport adapter](docs/network-adapter.md) has loopback tests, and `MtProtoClient` completes an authorization-key handshake, encrypted `ping`, and `get_future_salts` against Telegram test DC 2. No user login, persistent session recovery or multi-DC support exists yet.

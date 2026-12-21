@@ -9,4 +9,4 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo bench --workspace --locked
 ```
 
-Do not add comments to Rust source, tests, fuzz targets, configuration, or scripts. Put explanations and public API contracts in Markdown documents under `specifications/` or the README. Add independent protocol fixtures for wire-format changes and document changes to invariants, resource ownership, or failure behavior. Keep runtime dependencies minimal and preserve `#![forbid(unsafe_code)]` in workspace crates.
+Do not add comments to Rust source, tests, fuzz targets, configuration, or scripts. Put explanations and public API contracts in Markdown documents under `docs/` or the README. Add independent protocol fixtures for wire-format changes and document changes to invariants, resource ownership, or failure behavior. Keep runtime dependencies minimal and preserve `#![forbid(unsafe_code)]` in workspace crates.

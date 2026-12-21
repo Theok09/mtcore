@@ -1,5 +1,5 @@
 use mtcore_crypto::SeededRandom;
-use mtcore_mtproto::{AuthKey, Session};
+use mtcore_protocol::{AuthKey, Session};
 use std::time::{Duration, Instant};
 
 fn main() {

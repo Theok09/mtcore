@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use mtcore_mtproto::{AuthKey, Session};
+use mtcore_protocol::{AuthKey, Session};
 
 fuzz_target!(|data: &[u8]| {
     let auth_key = AuthKey::new([0x5a; 256]);

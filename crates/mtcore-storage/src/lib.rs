@@ -1,5 +1,5 @@
 use mtcore_crypto::{CryptoError, RandomSource, hmac_sha256, ige_decrypt, ige_encrypt, sha256};
-use mtcore_mtproto::{AuthKey, SessionState};
+use mtcore_protocol::{AuthKey, SessionState};
 
 const VERSION: u8 = 1;
 const AUTH_KEY_BYTES: usize = 256;

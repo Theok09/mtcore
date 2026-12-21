@@ -95,7 +95,7 @@ fn rejected_framing_releases_reservation_and_preserves_sequence() {
 
 #[test]
 fn action_queue_shares_budget_and_backpressure_is_atomic() {
-    use mtcore_protocol::{Action, Actions, Engine, EngineError, Event, State};
+    use mtcore_sim::lifecycle::{Action, Actions, Engine, EngineError, Event, State};
     let action_bytes = std::mem::size_of::<Action>();
     let budget = MemoryBudget::new(action_bytes * 2 + 4);
     let mut buffer = LimitedBuffer::with_budget(4, &budget);
@@ -119,7 +119,7 @@ fn action_queue_shares_budget_and_backpressure_is_atomic() {
 
 #[test]
 fn simulation_shares_budget_with_existing_writer_and_releases_on_error() {
-    use mtcore_protocol::{Action, Event};
+    use mtcore_sim::lifecycle::{Action, Event};
     use mtcore_sim::{ScriptedEvent, SimConfig, SimError, SimInput, simulate_with_budget};
     let action_bytes = std::mem::size_of::<Action>();
     let budget = MemoryBudget::new(action_bytes * 2 + 4);

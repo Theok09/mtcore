@@ -1,4 +1,4 @@
-use mtcore_protocol::{Action, Actions, Engine, EngineError, Event, State};
+use mtcore_sim::lifecycle::{Action, Actions, Engine, EngineError, Event, State};
 use mtcore_types::ResourceLimits;
 
 #[test]

@@ -201,6 +201,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtcore-buffer"
+version = "0.1.0"
+dependencies = [
+ "mtcore-types",
+]
+
+[[package]]
+name = "mtcore-client"
+version = "0.1.0"
+dependencies = [
+ "mtcore-crypto",
+ "mtcore-framing",
+ "mtcore-network",
+ "mtcore-protocol",
+ "mtcore-schema",
+ "mtcore-storage",
+ "mtcore-tl",
+ "mtcore-types",
+]
+
+[[package]]
 name = "mtcore-crypto"
 version = "0.1.0"
 dependencies = [
@@ -224,17 +245,28 @@ name = "mtcore-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "mtcore-client",
  "mtcore-crypto",
  "mtcore-framing",
- "mtcore-mtproto",
  "mtcore-protocol",
  "mtcore-schema",
+ "mtcore-sim",
  "mtcore-tl",
  "mtcore-types",
 ]
 
 [[package]]
-name = "mtcore-mtproto"
+name = "mtcore-network"
+version = "0.1.0"
+dependencies = [
+ "mtcore-buffer",
+ "mtcore-crypto",
+ "mtcore-framing",
+ "mtcore-types",
+]
+
+[[package]]
+name = "mtcore-protocol"
 version = "0.1.0"
 dependencies = [
  "flate2",
@@ -245,15 +277,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "mtcore-protocol"
+name = "mtcore-schema"
 version = "0.1.0"
 dependencies = [
  "mtcore-types",
 ]
 
 [[package]]
-name = "mtcore-schema"
+name = "mtcore-sim"
 version = "0.1.0"
+dependencies = [
+ "mtcore-buffer",
+ "mtcore-framing",
+ "mtcore-types",
+]
+
+[[package]]
+name = "mtcore-storage"
+version = "0.1.0"
+dependencies = [
+ "mtcore-crypto",
+ "mtcore-protocol",
+]
 
 [[package]]
 name = "mtcore-tl"

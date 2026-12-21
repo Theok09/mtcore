@@ -1,14 +1,8 @@
 #![forbid(unsafe_code)]
 
-mod client;
-mod config;
 mod obfuscate;
-mod store;
 
-pub use client::{ClientConfig, ClientError, InitConnection, MtProtoClient, ResumeState};
-pub use config::{Config, ConfigError, DcOption, parse_config, parse_dc_options};
 pub use obfuscate::{ObfuscatedError, ObfuscatedHeader, ObfuscatedStream, prepare};
-pub use store::{StoreError, StoredSession, open as open_stored_session, seal as seal_session};
 
 use mtcore_buffer::{BufferError, LimitedBuffer};
 use mtcore_framing::{Decode, Decoder, Encoder, FrameError, Item, Transport, client_preamble};
