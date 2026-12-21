@@ -24,6 +24,10 @@ Framing inputs: 1024-byte payloads framed with the selected transport; full tran
 
 | Benchmark | ns/op | Iterations |
 | --- | ---: | ---: |
+| 64 x 4 KiB frame decode, serial | 4110 us | 5 |
+| 64 x 4 KiB frame decode, pool of 4 | 1740 us | 5 |
+| 64 x 128 B frame decode, serial | 430 us | 5 |
+| 64 x 128 B frame decode, pool of 4 | 366 us | 5 |
 | `tl_read_bytes_253` | 4.48 | 2,000,000 |
 | `tl_read_bytes_4096` | 4.88 | 500,000 |
 | `tl_write_bytes_253` | 29.82 | 500,000 |
