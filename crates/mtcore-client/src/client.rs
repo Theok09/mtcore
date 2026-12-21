@@ -149,6 +149,10 @@ impl MtProtoClient {
             TcpTransport::connect_obfuscated(
                 config.address,
                 config.transport,
+                mtcore_network::ObfuscationTarget {
+                    dc_id: config.dc,
+                    test: config.test,
+                },
                 config.limits,
                 config.budget.clone(),
                 config.timeout,

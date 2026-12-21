@@ -2,7 +2,9 @@
 
 mod obfuscate;
 
-pub use obfuscate::{ObfuscatedError, ObfuscatedHeader, ObfuscatedStream, prepare};
+pub use obfuscate::{
+    ObfuscatedError, ObfuscatedHeader, ObfuscatedStream, ObfuscationTarget, encode_dc_id, prepare,
+};
 
 use mtcore_buffer::{BufferError, LimitedBuffer};
 use mtcore_framing::{Decode, Decoder, Encoder, FrameError, Item, Transport, client_preamble};
@@ -118,6 +120,7 @@ impl TcpTransport {
     pub fn connect_obfuscated(
         address: SocketAddr,
         transport: Transport,
+        target: ObfuscationTarget,
         limits: ResourceLimits,
         budget: MemoryBudget,
         timeout: Duration,
@@ -133,12 +136,12 @@ impl TcpTransport {
             Transport::Full => return Err(NetworkError::InvalidConfig),
         };
         let stream =
-            ObfuscatedStream::connect(address, tag, timeout, random).map_err(
-                |error| match error {
+            ObfuscatedStream::connect(address, tag, target, timeout, random).map_err(|error| {
+                match error {
                     ObfuscatedError::Io(error) => NetworkError::Io(error),
                     ObfuscatedError::Crypto(_) => NetworkError::InvalidConfig,
-                },
-            )?;
+                }
+            })?;
         Ok(Self {
             stream: Stream::Obfuscated(Box::new(stream)),
             input: LimitedBuffer::with_budget(limits.max_buffer_bytes, &budget),

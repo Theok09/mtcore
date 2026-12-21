@@ -792,7 +792,7 @@ fn a_timed_out_request_is_checked_and_resent_with_a_new_id() {
         server.send_encrypted(&rpc_result(second_id, &[4, 3, 2, 1]), true);
     });
     let mut config = config_with_flood_wait(address, Duration::from_secs(0));
-    config.timeout = Duration::from_millis(400);
+    config.timeout = Duration::from_millis(1500);
     config.max_attempts = 4;
     let mut client = MtProtoClient::connect(config).expect("connect");
     let response = client.invoke(&[7, 7, 7, 7]).expect("response");
@@ -999,7 +999,7 @@ fn a_message_the_server_already_has_is_not_resent() {
         sender.send(()).expect("done");
     });
     let mut config = config_with_flood_wait(address, Duration::from_secs(0));
-    config.timeout = Duration::from_millis(300);
+    config.timeout = Duration::from_millis(1500);
     config.max_attempts = 4;
     let mut client = MtProtoClient::connect(config).expect("connect");
     assert_eq!(

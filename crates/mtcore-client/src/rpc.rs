@@ -23,6 +23,7 @@ pub fn wrap_query(init: &InitConnection<'_>, query: &[u8]) -> Result<Vec<u8>, Se
         .write_u32(INVOKE_WITH_LAYER)
         .and_then(|()| writer.write_i32(init.layer))
         .and_then(|()| writer.write_u32(INIT_CONNECTION))
+        .and_then(|()| writer.write_i32(0))
         .and_then(|()| writer.write_i32(init.api_id))
         .and_then(|()| writer.write_str(init.device_model))
         .and_then(|()| writer.write_str(init.system_version))
@@ -79,7 +80,8 @@ mod tests {
             u32::from_le_bytes(body[8..12].try_into().unwrap()),
             INIT_CONNECTION
         );
-        assert_eq!(i32::from_le_bytes(body[12..16].try_into().unwrap()), 42);
+        assert_eq!(i32::from_le_bytes(body[12..16].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(body[16..20].try_into().unwrap()), 42);
         assert_eq!(&body[body.len() - 4..], &[1, 2, 3, 4]);
     }
 }

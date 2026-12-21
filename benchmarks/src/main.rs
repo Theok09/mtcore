@@ -84,14 +84,13 @@ const SERVER_KEY_OFFSET: usize = 8;
 
 fn server_keys(auth_key: &mtcore_protocol::AuthKey, msg_key: &[u8]) -> ([u8; 32], [u8; 32]) {
     let key = auth_key.as_bytes();
-    let mut first_input = Vec::with_capacity(48);
+    let mut first_input = Vec::with_capacity(52);
     first_input.extend_from_slice(msg_key);
-    first_input.extend_from_slice(&key[SERVER_KEY_OFFSET..SERVER_KEY_OFFSET + 32]);
+    first_input.extend_from_slice(&key[SERVER_KEY_OFFSET..SERVER_KEY_OFFSET + 36]);
     let first = sha256(&first_input);
-    let mut second_input = Vec::with_capacity(48);
-    second_input.extend_from_slice(&key[32 + SERVER_KEY_OFFSET..48 + SERVER_KEY_OFFSET]);
+    let mut second_input = Vec::with_capacity(52);
+    second_input.extend_from_slice(&key[40 + SERVER_KEY_OFFSET..76 + SERVER_KEY_OFFSET]);
     second_input.extend_from_slice(msg_key);
-    second_input.extend_from_slice(&key[48 + SERVER_KEY_OFFSET..64 + SERVER_KEY_OFFSET]);
     let second = sha256(&second_input);
     let mut aes_key = [0u8; 32];
     aes_key[..8].copy_from_slice(&first[..8]);

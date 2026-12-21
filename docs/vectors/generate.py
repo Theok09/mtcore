@@ -43,8 +43,8 @@ def ige_encrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
 
 
 def mtproto2_keys(auth_key: bytes, msg_key: bytes, offset: int):
-    a = hashlib.sha256(msg_key + auth_key[offset : offset + 32]).digest()
-    b = hashlib.sha256(auth_key[32 + offset : 48 + offset] + msg_key + auth_key[48 + offset : 64 + offset]).digest()
+    a = hashlib.sha256(msg_key + auth_key[offset : offset + 36]).digest()
+    b = hashlib.sha256(auth_key[40 + offset : 76 + offset] + msg_key).digest()
     aes_key = a[:8] + b[8:24] + a[24:32]
     aes_iv = b[:8] + a[8:24] + b[24:32]
     return aes_key, aes_iv

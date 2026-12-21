@@ -46,7 +46,7 @@ Implemented but not verified: `auth.bindTempAuthKey` (needs an authorized accoun
 
 Implemented and verified: the schema-aware decoder in `mtcore-schema`, difference summarising with per-update `pts` extraction, and DC selection over decoded `config.dc_options`.
 
-Attempted and failed: completing a handshake through the obfuscated transport against test DC 2. The wire convention is implemented from the published description and covered by local stream tests only; treat it as provisional.
+Completing a handshake through the obfuscated transport against test DC 2 initially failed on every attempt. The wire convention had been inverted (first 56 bytes encrypted, tag in the clear) and both local sides shared the mistake, so only a live peer could expose it. The convention now follows the published recipe and the path is verified live against test and production DC 2; see the transport obfuscation section of `docs/mtproto-layers.md`.
 
 ## Acceptance record
 

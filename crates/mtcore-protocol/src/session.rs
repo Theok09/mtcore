@@ -147,16 +147,19 @@ pub fn session_message_keys(
     message_keys(auth_key, msg_key, offset)
 }
 
+const MT_KEY_SLICE_BYTES: usize = 36;
+const MT_KEY_INPUT_BYTES: usize = 16 + MT_KEY_SLICE_BYTES;
+
 fn message_keys(auth_key: &AuthKey, msg_key: &[u8], offset: usize) -> ([u8; 32], [u8; 32]) {
     let key = auth_key.as_bytes();
-    let mut first_input = [0u8; 48];
+    let mut first_input = [0u8; MT_KEY_INPUT_BYTES];
     first_input[..16].copy_from_slice(&msg_key[..16]);
-    first_input[16..].copy_from_slice(&key[offset..offset + 32]);
+    first_input[16..].copy_from_slice(&key[offset..offset + MT_KEY_SLICE_BYTES]);
     let first = sha256(&first_input);
-    let mut second_input = [0u8; 48];
-    second_input[..16].copy_from_slice(&key[32 + offset..48 + offset]);
-    second_input[16..32].copy_from_slice(&msg_key[..16]);
-    second_input[32..].copy_from_slice(&key[48 + offset..64 + offset]);
+    let mut second_input = [0u8; MT_KEY_INPUT_BYTES];
+    second_input[..MT_KEY_SLICE_BYTES]
+        .copy_from_slice(&key[40 + offset..40 + offset + MT_KEY_SLICE_BYTES]);
+    second_input[MT_KEY_SLICE_BYTES..].copy_from_slice(&msg_key[..16]);
     let second = sha256(&second_input);
     let mut aes_key = [0u8; 32];
     aes_key[..8].copy_from_slice(&first[..8]);

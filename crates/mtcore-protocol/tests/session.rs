@@ -72,12 +72,11 @@ fn message_keys(auth_key: &AuthKey, msg_key: &[u8], offset: usize) -> ([u8; 32],
     let key = auth_key.as_bytes();
     let mut first_input = Vec::new();
     first_input.extend_from_slice(msg_key);
-    first_input.extend_from_slice(&key[offset..offset + 32]);
+    first_input.extend_from_slice(&key[offset..offset + 36]);
     let first = sha256(&first_input);
     let mut second_input = Vec::new();
-    second_input.extend_from_slice(&key[32 + offset..48 + offset]);
+    second_input.extend_from_slice(&key[40 + offset..76 + offset]);
     second_input.extend_from_slice(msg_key);
-    second_input.extend_from_slice(&key[48 + offset..64 + offset]);
     let second = sha256(&second_input);
     let mut aes_key = [0u8; 32];
     aes_key[..8].copy_from_slice(&first[..8]);

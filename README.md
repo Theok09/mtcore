@@ -1,10 +1,10 @@
 # mtcore
 
-An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake (permanent and temporary keys), encrypted sessions with service messages, RPC correlation, `gzip_packed`, resend on rejected messages, update-state plumbing, encrypted session persistence, TL builders for user login with two-factor SRP, and a provisional obfuscated transport, all driven over a native TCP adapter. A schema-aware decoder covers the API layer for data-center configuration and update differences; a complete Telegram client, live login and multi-DC reconnection are still not implemented. APIs and defaults are provisional.
+An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake (permanent and temporary keys), encrypted sessions with service messages, RPC correlation, `gzip_packed`, resend on rejected messages, update-state plumbing, encrypted session persistence, TL builders for user login with two-factor SRP, and an obfuscated transport verified against live data centres, all driven over a native TCP adapter. A schema-aware decoder covers the API layer for data-center configuration and update differences; a complete Telegram client, live login and multi-DC reconnection are still not implemented. APIs and defaults are provisional.
 
 ## Performance
 
-A 128-byte message costs about 1.3 microseconds to seal and 1.2 microseconds to open on an M-series laptop with hardware AES enabled (`.cargo/config.toml` sets the `aes_armv8` flag, which is runtime-detected). Reproduce with `cargo run --release -p mtcore-mtproto --example session_throughput`; details and earlier numbers are in [MTProto layers](docs/mtproto-layers.md).
+A 128-byte message costs roughly 2.5 microseconds to seal and 2.2 to open on an M-series laptop with hardware AES enabled (`.cargo/config.toml` sets the `aes_armv8` flag, which is runtime-detected); the figure moves with machine load between about 2.2 and 5.9 microseconds. Reproduce with `cargo run --release -p mtcore-benchmarks`; details and earlier numbers are in [MTProto layers](docs/mtproto-layers.md).
 
 ## Workspace
 
@@ -30,9 +30,10 @@ cargo run --release -p mtcore-benchmarks
 cargo run --locked -p mtcore-schema-compiler -- --out crates/mtcore-protocol/src/generated.rs
 cargo run --release -p mtcore-protocol --example session_throughput
 cargo run --locked -p mtcore-client --example test_dc_handshake
+cargo run --locked -p mtcore-client --example live_config
 ```
 
-Set `MTCORE_API_ID` to also exercise an API-level query after the handshake; `MTCORE_TEMPORARY_KEY=86400` requests a temporary authorization key and `MTCORE_OBFUSCATE=1` selects the obfuscated transport (not yet verified against a live DC).
+`live_config` needs `MTCORE_API_ID` and `MTCORE_API_HASH` (from `my.telegram.org`), connects to Telegram test DC 2 by default and prints the parsed `help.getConfig`; `MTCORE_PRODUCTION=1` targets production DC 2, `MTCORE_LAYER` sets the layer, and `MTCORE_PROBE_LOGIN=1` additionally sends `auth.sendCode` so the login path is exercised without a code. The handshake example accepts `MTCORE_API_ID` to also exercise an API-level query after the handshake; `MTCORE_TEMPORARY_KEY=86400` requests a temporary authorization key and `MTCORE_OBFUSCATE=1` selects the obfuscated transport, which is verified against live Telegram data centres.
 
 ## Status
 
