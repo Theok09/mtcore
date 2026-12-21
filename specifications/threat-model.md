@@ -29,4 +29,11 @@ The MTProto layers added later change part of that picture, with limits:
 - A malicious peer can still exhaust CPU: the first handshake validates a 2048-bit safe prime unless it matches the pinned known prime, which is expensive by design, and RSA/DH exponentiation is not rate-limited.
 - Queued updates, pending acknowledgements and decoded service messages allocate outside any shared budget; the acknowledgement list is capped at 8192 ids and the update queue at 64 entries.
 
+Persistence and login add their own surfaces:
+
+- `seal_session` stores the authorization key and session state encrypted with AES-256-IGE and authenticated with HMAC-SHA256 under a caller-supplied secret. The construction is this project's own, not an audited container; a weak secret, a leaked blob and the secret together expose the account key, and the blob is only as safe as the file permissions around it.
+- The SRP implementation performs the documented 100000-iteration PBKDF2 stretch client-side; a wrong prime or generator is rejected before use, but the code does not rate-limit password attempts, and a malicious server can still choose SRP parameters that are expensive to verify.
+- `auth.sentCode` and `account.password` parsing accepts only the delivery types and KDF algorithm documented here; anything else is a typed error rather than a guess.
+- The obfuscated transport masks traffic against naive inspection only. It is not encryption on its own, its convention is unverified against a live server, and it must not be described as defeating DPI.
+
 Do not use this workspace to protect sensitive production traffic.

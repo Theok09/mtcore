@@ -12,3 +12,6 @@ mtcore-crypto = { version = "0.1.0", path = "../mtcore-crypto" }
 mtcore-mtproto = { version = "0.1.0", path = "../mtcore-mtproto" }
 mtcore-tl = { version = "0.1.0", path = "../mtcore-tl" }
 mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
+
+[dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

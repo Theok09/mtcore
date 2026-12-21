@@ -1,6 +1,6 @@
 # mtcore
 
-An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake, encrypted sessions with service messages, and client-side RPC correlation, driven over a native TCP adapter. Transport obfuscation, user login, temporary keys and a complete Telegram client are not implemented. APIs and defaults are provisional.
+An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake (permanent and temporary keys), encrypted sessions with service messages, RPC correlation, `gzip_packed`, resend on rejected messages, update-state plumbing, encrypted session persistence, TL builders for user login with two-factor SRP, and a provisional obfuscated transport, all driven over a native TCP adapter. A complete Telegram client, multi-DC config parsing and a schema-aware update decoder are not implemented. APIs and defaults are provisional.
 
 ## Workspace
 
@@ -9,7 +9,7 @@ An experimental Rust foundation for MTProto, structured as a sans-I/O workspace.
 - `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. No schema or recursive object decoder is implemented.
 - `mtcore-framing`: abridged, intermediate, padded intermediate, and full transport framing, quick-ack recognition, transport errors, and CRC32.
 - `mtcore-protocol`: a deterministic, synchronous connection lifecycle event/action kernel with atomic transitions.
-- `mtcore-crypto`: SHA-1, SHA-256, AES-256 in IGE mode, Telegram `RSA_PAD` public-key encryption, modular exponentiation, primality and 64-bit semiprime factorization.
+- `mtcore-crypto`: SHA-1/256/512, HMAC, PBKDF2-HMAC-SHA512, AES-256-IGE and CTR, Telegram `RSA_PAD` public-key encryption, modular exponentiation, primality, 64-bit semiprime factorization and the SRP client proof.
 - `mtcore-mtproto`: unencrypted message envelopes, the authorization-key handshake state machine, and the encrypted session with service-message and RPC decoding.
 - `mtcore-network`: a blocking native TCP transport adapter using the core framing and shared logical-byte budget, plus `MtProtoClient`, which runs the handshake and encrypted requests over that transport.
 - `mtcore-sim`: deterministic event replay plus a virtual-time simulator with scripted connection outcomes, timer scheduling, bounded queues, and integration with the real framing decoder and bounded buffer.
@@ -24,7 +24,7 @@ cargo bench --workspace --locked
 cargo run --locked -p mtcore-network --example test_dc_handshake
 ```
 
-Set `MTCORE_API_ID` to also exercise an API-level query after the handshake; the example otherwise stops at `ping` and `get_future_salts`.
+Set `MTCORE_API_ID` to also exercise an API-level query after the handshake; `MTCORE_TEMPORARY_KEY=86400` requests a temporary authorization key and `MTCORE_OBFUSCATE=1` selects the obfuscated transport (not yet verified against a live DC).
 
 ## Status
 

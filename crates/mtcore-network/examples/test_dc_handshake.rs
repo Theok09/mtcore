@@ -31,8 +31,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         timeout: Duration::from_secs(15),
         server_keys: vec![key],
         session_id: None,
+        obfuscate: std::env::var("MTCORE_OBFUSCATE").is_ok(),
+        temporary_key_expiry: std::env::var("MTCORE_TEMPORARY_KEY")
+            .ok()
+            .and_then(|value| value.parse::<i32>().ok()),
+        max_attempts: 3,
+        resume: None,
     })
     .map_err(|error| format!("handshake failed: {error}"))?;
+    println!("mode {:?} dc {}", client.mode(), client.dc());
     println!(
         "auth key id {} server time {} clock offset {}s salt {}",
         client.auth_key().id(),

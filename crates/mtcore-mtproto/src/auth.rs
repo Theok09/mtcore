@@ -1,8 +1,9 @@
 use crate::AUTH_KEY_BYTES;
+use crate::AUTH_KEY_ID_BYTES;
 use crate::tl::{
-    CLIENT_DH_INNER_DATA, DH_GEN_FAIL, DH_GEN_OK, DH_GEN_RETRY, P_Q_INNER_DATA_DC, REQ_DH_PARAMS,
-    REQ_PQ_MULTI, RES_PQ, SERVER_DH_INNER_DATA, SERVER_DH_PARAMS_FAIL, SERVER_DH_PARAMS_OK,
-    SET_CLIENT_DH_PARAMS, VECTOR,
+    BIND_AUTH_KEY_INNER, CLIENT_DH_INNER_DATA, DH_GEN_FAIL, DH_GEN_OK, DH_GEN_RETRY,
+    P_Q_INNER_DATA_DC, P_Q_INNER_DATA_TEMP_DC, REQ_DH_PARAMS, REQ_PQ_MULTI, RES_PQ,
+    SERVER_DH_INNER_DATA, SERVER_DH_PARAMS_FAIL, SERVER_DH_PARAMS_OK, SET_CLIENT_DH_PARAMS, VECTOR,
 };
 use mtcore_crypto::{
     CryptoError, RandomSource, RsaPublicKey, factorize, generator_is_quadratic_residue,
@@ -125,6 +126,12 @@ impl AuthKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeMode {
+    Permanent,
+    Temporary { expires_in: i32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeState {
     AwaitingResPq,
     AwaitingServerDhParams,
@@ -156,6 +163,7 @@ struct DhParameters {
 pub struct Handshake {
     keys: Vec<RsaPublicKey>,
     dc: i32,
+    mode: HandshakeMode,
     state: HandshakeState,
     nonce: [u8; 16],
     server_nonce: [u8; 16],
@@ -260,6 +268,35 @@ impl Handshake {
         test: bool,
         random: &mut dyn RandomSource,
     ) -> Result<(Self, Vec<u8>), HandshakeError> {
+        Self::start_with_mode(keys, dc, test, HandshakeMode::Permanent, random)
+    }
+
+    pub fn start_temporary(
+        keys: Vec<RsaPublicKey>,
+        dc: i32,
+        test: bool,
+        expires_in: i32,
+        random: &mut dyn RandomSource,
+    ) -> Result<(Self, Vec<u8>), HandshakeError> {
+        if !(300..=86_400).contains(&expires_in) {
+            return Err(HandshakeError::InvalidConfiguration);
+        }
+        Self::start_with_mode(
+            keys,
+            dc,
+            test,
+            HandshakeMode::Temporary { expires_in },
+            random,
+        )
+    }
+
+    pub fn start_with_mode(
+        keys: Vec<RsaPublicKey>,
+        dc: i32,
+        test: bool,
+        mode: HandshakeMode,
+        random: &mut dyn RandomSource,
+    ) -> Result<(Self, Vec<u8>), HandshakeError> {
         if keys.is_empty() || dc == 0 || !(-1000..=1000).contains(&dc) {
             return Err(HandshakeError::InvalidConfiguration);
         }
@@ -277,6 +314,7 @@ impl Handshake {
             Self {
                 keys,
                 dc,
+                mode,
                 state: HandshakeState::AwaitingResPq,
                 nonce,
                 server_nonce: [0; 16],
@@ -293,6 +331,14 @@ impl Handshake {
 
     pub fn state(&self) -> HandshakeState {
         self.state
+    }
+
+    pub fn mode(&self) -> HandshakeMode {
+        self.mode
+    }
+
+    pub fn dc(&self) -> i32 {
+        self.dc
     }
 
     pub fn nonce(&self) -> &[u8; 16] {
@@ -358,7 +404,10 @@ impl Handshake {
             factorize(u64::from_be_bytes(response.pq)).ok_or(HandshakeError::InvalidResponse)?;
         random.fill(&mut self.new_nonce)?;
         let mut inner = TlWriter::new(256);
-        inner.write_u32(P_Q_INNER_DATA_DC)?;
+        match self.mode {
+            HandshakeMode::Permanent => inner.write_u32(P_Q_INNER_DATA_DC)?,
+            HandshakeMode::Temporary { .. } => inner.write_u32(P_Q_INNER_DATA_TEMP_DC)?,
+        }
         inner.write_bytes(&big_endian(u64::from_be_bytes(response.pq)))?;
         inner.write_bytes(&big_endian(p))?;
         inner.write_bytes(&big_endian(q))?;
@@ -366,6 +415,9 @@ impl Handshake {
         write_int128(&mut inner, &response.server_nonce)?;
         inner.write_raw(&self.new_nonce)?;
         inner.write_i32(self.dc)?;
+        if let HandshakeMode::Temporary { expires_in } = self.mode {
+            inner.write_i32(expires_in)?;
+        }
         let encrypted = key.encrypt_padded(inner.as_slice(), random)?;
         let mut reply = TlWriter::new(1024);
         reply.write_u32(REQ_DH_PARAMS)?;
@@ -640,4 +692,118 @@ impl Handshake {
             _ => Err(HandshakeError::UnexpectedMessage),
         }
     }
+}
+
+pub fn bind_auth_key_inner(
+    nonce: i64,
+    temporary_key_id: i64,
+    permanent_key_id: i64,
+    temporary_session_id: i64,
+    expires_at: i32,
+) -> Vec<u8> {
+    let mut writer = TlWriter::new(64);
+    writer.write_u32(BIND_AUTH_KEY_INNER).ok();
+    writer.write_i64(nonce).ok();
+    writer.write_i64(temporary_key_id).ok();
+    writer.write_i64(permanent_key_id).ok();
+    writer.write_i64(temporary_session_id).ok();
+    writer.write_i32(expires_at).ok();
+    writer.into_vec()
+}
+
+fn legacy_keys(permanent_key: &AuthKey, msg_key: &[u8; 16]) -> ([u8; 32], [u8; 32]) {
+    let key = permanent_key.as_bytes();
+    let mut first = Vec::with_capacity(48);
+    first.extend_from_slice(msg_key);
+    first.extend_from_slice(&key[..32]);
+    let sha_a = sha1(&first);
+    let mut second = Vec::with_capacity(48);
+    second.extend_from_slice(&key[32..48]);
+    second.extend_from_slice(msg_key);
+    second.extend_from_slice(&key[48..64]);
+    let sha_b = sha1(&second);
+    let mut third = Vec::with_capacity(48);
+    third.extend_from_slice(&key[64..96]);
+    third.extend_from_slice(msg_key);
+    let sha_c = sha1(&third);
+    let mut aes_key = [0u8; 32];
+    aes_key[..8].copy_from_slice(&sha_a[..8]);
+    aes_key[8..20].copy_from_slice(&sha_b[8..20]);
+    aes_key[20..].copy_from_slice(&sha_c[4..12]);
+    let mut aes_iv = [0u8; 32];
+    aes_iv[..12].copy_from_slice(&sha_a[8..20]);
+    aes_iv[12..20].copy_from_slice(&sha_b[..8]);
+    aes_iv[20..].copy_from_slice(&sha_c[12..20]);
+    (aes_key, aes_iv)
+}
+
+pub fn encrypt_bind_message(
+    permanent_key: &AuthKey,
+    inner: &[u8],
+    msg_id: i64,
+    random: &mut dyn RandomSource,
+) -> Result<Vec<u8>, HandshakeError> {
+    let mut plaintext = Vec::with_capacity(48 + inner.len() + 16);
+    let mut noise = [0u8; 16];
+    random.fill(&mut noise)?;
+    plaintext.extend_from_slice(&noise);
+    plaintext.extend_from_slice(&msg_id.to_le_bytes());
+    plaintext.extend_from_slice(&0i32.to_le_bytes());
+    plaintext.extend_from_slice(&(inner.len() as i32).to_le_bytes());
+    plaintext.extend_from_slice(inner);
+    let remainder = plaintext.len() % 16;
+    if remainder != 0 {
+        let start = plaintext.len();
+        plaintext.resize(start + (16 - remainder), 0);
+        random.fill(&mut plaintext[start..])?;
+    }
+    let digest = sha1(&plaintext);
+    let msg_key: [u8; 16] = digest[4..20].try_into().unwrap_or_default();
+    let (aes_key, aes_iv) = legacy_keys(permanent_key, &msg_key);
+    ige_encrypt(&aes_key, &aes_iv, &mut plaintext)?;
+    let mut output = Vec::with_capacity(AUTH_KEY_ID_BYTES + 16 + plaintext.len());
+    output.extend_from_slice(&permanent_key.id().to_le_bytes());
+    output.extend_from_slice(&msg_key);
+    output.extend_from_slice(&plaintext);
+    Ok(output)
+}
+
+pub fn decrypt_bind_message(
+    permanent_key: &AuthKey,
+    payload: &[u8],
+) -> Result<(i64, Vec<u8>), HandshakeError> {
+    if payload.len() < AUTH_KEY_ID_BYTES + 16 + 32 {
+        return Err(HandshakeError::InvalidResponse);
+    }
+    if payload[..AUTH_KEY_ID_BYTES] != permanent_key.id().to_le_bytes() {
+        return Err(HandshakeError::InvalidResponse);
+    }
+    let msg_key: [u8; 16] = payload[AUTH_KEY_ID_BYTES..AUTH_KEY_ID_BYTES + 16]
+        .try_into()
+        .unwrap_or_default();
+    let mut plaintext = payload[AUTH_KEY_ID_BYTES + 16..].to_vec();
+    let (aes_key, aes_iv) = legacy_keys(permanent_key, &msg_key);
+    ige_decrypt(&aes_key, &aes_iv, &mut plaintext)?;
+    let digest = sha1(&plaintext);
+    if digest[4..20] != msg_key {
+        return Err(HandshakeError::InvalidResponse);
+    }
+    let msg_id = i64::from_le_bytes(
+        plaintext[16..24]
+            .try_into()
+            .map_err(|_| HandshakeError::InvalidResponse)?,
+    );
+    let length = i32::from_le_bytes(
+        plaintext[28..32]
+            .try_into()
+            .map_err(|_| HandshakeError::InvalidResponse)?,
+    );
+    let length = usize::try_from(length).map_err(|_| HandshakeError::InvalidResponse)?;
+    let end = 32usize
+        .checked_add(length)
+        .ok_or(HandshakeError::InvalidResponse)?;
+    if end > plaintext.len() {
+        return Err(HandshakeError::InvalidResponse);
+    }
+    Ok((msg_id, plaintext[32..end].to_vec()))
 }

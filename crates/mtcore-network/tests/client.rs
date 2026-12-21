@@ -99,6 +99,8 @@ impl MockServer {
         for index in 0..192 {
             padded[index] = inner[191 - index];
         }
+        let constructor = u32::from_le_bytes(padded[..4].try_into().unwrap());
+        assert!(matches!(constructor, 0xa9f5_5f95 | 0x56fd_df88));
         let mut position = 4;
         let _pq = read_tl_bytes(&padded, &mut position);
         let _p = read_tl_bytes(&padded, &mut position);
@@ -280,6 +282,10 @@ fn handshake_session_and_rpc_over_tcp() {
         timeout: Duration::from_secs(10),
         server_keys: vec![fixture_key()],
         session_id: Some(42),
+        obfuscate: false,
+        temporary_key_expiry: None,
+        max_attempts: 3,
+        resume: None,
     })
     .expect("connect");
     let server_key_id = done_receiver.recv().expect("server key");
@@ -343,6 +349,12 @@ fn rpc_errors_surface_to_the_caller() {
         timeout: Duration::from_secs(10),
         server_keys: vec![fixture_key()],
         session_id: None,
+        obfuscate: std::env::var("MTCORE_OBFUSCATE").is_ok(),
+        temporary_key_expiry: std::env::var("MTCORE_TEMPORARY_KEY")
+            .ok()
+            .and_then(|value| value.parse::<i32>().ok()),
+        max_attempts: 3,
+        resume: None,
     })
     .expect("connect");
     let result = client.invoke(&[1, 2, 3, 4]);
@@ -354,4 +366,241 @@ fn rpc_errors_surface_to_the_caller() {
         other => panic!("unexpected result: {other:?}"),
     }
     handle.join().expect("server");
+}
+
+fn gzip_payload(payload: &[u8]) -> Vec<u8> {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(payload).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let mut body = Vec::new();
+    body.extend_from_slice(&0x3072_cfa1u32.to_le_bytes());
+    body.push(compressed.len() as u8);
+    body.extend_from_slice(&compressed);
+    while body.len() % 4 != 0 {
+        body.push(0);
+    }
+    body
+}
+
+fn bad_message(bad_message_id: i64, code: i32) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&0xa7ef_f811u32.to_le_bytes());
+    body.extend_from_slice(&bad_message_id.to_le_bytes());
+    body.extend_from_slice(&1i32.to_le_bytes());
+    body.extend_from_slice(&code.to_le_bytes());
+    body
+}
+
+#[test]
+fn retries_after_a_rejected_message() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [9; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: 1_783_001_185_000_000_001,
+            seq_no: 0,
+            random: FixedRandom(9),
+        };
+        let mut server = server.handshake();
+        let requests = server.expect_requests();
+        let request = requests.last().expect("first request");
+        server.send_encrypted(&bad_message(request.msg_id, 16), true);
+        let requests = server.expect_requests();
+        let request = requests
+            .iter()
+            .find(|message| {
+                u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0x1234_5678
+            })
+            .expect("retried request");
+        server.send_encrypted(&rpc_result(request.msg_id, &[7, 7, 7, 4]), true);
+    });
+    let mut client = MtProtoClient::connect(ClientConfig {
+        address,
+        dc: 2,
+        test: true,
+        transport: Transport::Intermediate,
+        limits: ResourceLimits::default(),
+        budget: MemoryBudget::new(8 * 1024 * 1024),
+        timeout: Duration::from_secs(10),
+        server_keys: vec![fixture_key()],
+        session_id: Some(11),
+        obfuscate: false,
+        temporary_key_expiry: None,
+        max_attempts: 3,
+        resume: None,
+    })
+    .expect("connect");
+    assert_eq!(
+        client.invoke(&[0x78, 0x56, 0x34, 0x12]).unwrap(),
+        vec![7, 7, 7, 4]
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn surfaces_migration_errors_and_gzip_results() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [0x31; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: 1_783_001_185_000_000_001,
+            seq_no: 0,
+            random: FixedRandom(0x31),
+        };
+        let mut server = server.handshake();
+        let requests = server.expect_requests();
+        let request = requests.last().unwrap();
+        let mut error = Vec::new();
+        error.extend_from_slice(&0x2144_ca19u32.to_le_bytes());
+        error.extend_from_slice(&(-400i32).to_le_bytes());
+        error.extend_from_slice(&tl_bytes(b"PHONE_MIGRATE_2"));
+        server.send_encrypted(&rpc_result(request.msg_id, &error), true);
+        let requests = server.expect_requests();
+        let request = requests.last().unwrap();
+        server.send_encrypted(
+            &rpc_result(request.msg_id, &gzip_payload(&[4, 3, 2, 1])),
+            true,
+        );
+    });
+    let mut client = MtProtoClient::connect(ClientConfig {
+        address,
+        dc: 2,
+        test: true,
+        transport: Transport::Intermediate,
+        limits: ResourceLimits::default(),
+        budget: MemoryBudget::new(8 * 1024 * 1024),
+        timeout: Duration::from_secs(10),
+        server_keys: vec![fixture_key()],
+        session_id: Some(12),
+        obfuscate: false,
+        temporary_key_expiry: None,
+        max_attempts: 2,
+        resume: None,
+    })
+    .expect("connect");
+    match client.invoke(&[1, 2, 3, 4]) {
+        Err(ClientError::Migration { dc }) => assert_eq!(dc, 2),
+        other => panic!("unexpected result: {other:?}"),
+    }
+    assert_eq!(client.invoke(&[9, 9, 9, 9]).unwrap(), vec![4, 3, 2, 1]);
+    handle.join().unwrap();
+}
+
+#[test]
+fn resumes_a_saved_session_without_a_handshake() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let first = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = MockServer {
+            stream,
+            server_nonce: [0x44; 16],
+            new_nonce: [0; 32],
+            auth_key: AuthKey::new([0; 256]),
+            salt: 0,
+            session_id: 0,
+            msg_id: 1_783_001_185_000_000_001,
+            seq_no: 0,
+            random: FixedRandom(0x44),
+        };
+        let mut server = server.handshake();
+        let requests = server.expect_requests();
+        let request = requests.last().unwrap();
+        server.send_encrypted(&rpc_result(request.msg_id, &[1, 1, 1, 4]), true);
+        (server.auth_key.clone(), server.salt, server.session_id)
+    });
+    let config = || ClientConfig {
+        address,
+        dc: 2,
+        test: true,
+        transport: Transport::Intermediate,
+        limits: ResourceLimits::default(),
+        budget: MemoryBudget::new(8 * 1024 * 1024),
+        timeout: Duration::from_secs(10),
+        server_keys: vec![fixture_key()],
+        session_id: Some(21),
+        obfuscate: false,
+        temporary_key_expiry: None,
+        max_attempts: 2,
+        resume: None,
+    };
+    let mut client = MtProtoClient::connect(config()).expect("connect");
+    assert_eq!(client.invoke(&[1, 2, 3, 4]).unwrap(), vec![1, 1, 1, 4]);
+    let saved = client.save(b"session secret").expect("save");
+    let stored = mtcore_network::open_stored_session(b"session secret", &saved).expect("open");
+    assert_eq!(stored.session, client.session().state());
+    assert_eq!(stored.dc, 2);
+    let (auth_key, salt, session_id) = first.join().unwrap();
+    assert_eq!(stored.auth_key, auth_key);
+    assert_eq!(stored.session.salt, salt);
+    assert_eq!(stored.session.session_id, session_id);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let resumed_key = stored.auth_key.clone();
+    let resumed_salt = stored.session.salt;
+    let resumed_session = stored.session.session_id;
+    let resumed_msg_id = stored.session.last_msg_id;
+    let second = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut preamble = [0u8; 4];
+        let mut stream = stream;
+        std::io::Read::read_exact(&mut stream, &mut preamble).expect("preamble");
+        let mut server = MockServer {
+            stream,
+            server_nonce: [0; 16],
+            new_nonce: [0; 32],
+            auth_key: resumed_key,
+            salt: resumed_salt,
+            session_id: resumed_session,
+            msg_id: 1_783_001_186_000_000_001,
+            seq_no: 0,
+            random: FixedRandom(0x55),
+        };
+        let requests = server.expect_requests();
+        let request = requests.last().unwrap();
+        server.send_encrypted(&rpc_result(request.msg_id, &[2, 2, 2, 4]), true);
+        let _ = resumed_msg_id;
+    });
+    let mut resumed = MtProtoClient::connect(ClientConfig {
+        address,
+        resume: Some(mtcore_network::ResumeState {
+            auth_key: stored.auth_key.clone(),
+            session: stored.session,
+            dc: stored.dc,
+            server_time: stored.server_time,
+        }),
+        ..config()
+    })
+    .expect("resume");
+    assert_eq!(resumed.invoke(&[5, 6, 7, 8]).unwrap(), vec![2, 2, 2, 4]);
+    second.join().unwrap();
 }

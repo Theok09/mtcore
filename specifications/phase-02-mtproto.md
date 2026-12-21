@@ -38,6 +38,14 @@ UI, SDK generation for the full TL schema, secret chats and end-to-end encryptio
 - No claim of production readiness, security audit, or full Telegram compatibility. Unverified criteria are listed as such in the acceptance record rather than marked done.
 - Local verification commands stay `cargo test --workspace --locked`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and the fuzz targets; live DC runs are reported with the exact address, transport and outcome.
 
+## Status of the first implementation pass
+
+Implemented and locally verified: temporary-key handshake (also verified live against test DC 2), `gzip_packed`, resend after `bad_msg_notification` and timeouts, update-state and difference builders with state parsing, migration error typing, encrypted session persistence with resume, login TL builders and the SRP client proof, and TL parsing for `auth.sentCode` and `account.password`.
+
+Implemented but not verified: `auth.bindTempAuthKey` (needs an authorized account), the complete login flow and 2FA against a live server (no registered `api_id`/`api_hash`), DC option parsing (not implemented; callers supply addresses), and per-update `pts` application (needs a schema-aware decoder).
+
+Attempted and failed: completing a handshake through the obfuscated transport against test DC 2. The wire convention is implemented from the published description and covered by local stream tests only; treat it as provisional.
+
 ## Acceptance record
 
 Evidence for each numbered item is to be added here with commands, dates, and the exact revision, following the style of [phase-01-acceptance.md](phase-01-acceptance.md). Nothing in this document is evidence by itself.

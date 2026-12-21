@@ -53,3 +53,10 @@ path = "fuzz_targets/session.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mtproto_parsers"
+path = "fuzz_targets/mtproto_parsers.rs"
+test = false
+doc = false
+bench = false

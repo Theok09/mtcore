@@ -1,13 +1,17 @@
 #![forbid(unsafe_code)]
 
 mod client;
+mod obfuscate;
+mod store;
 
-pub use client::{ClientConfig, ClientError, InitConnection, MtProtoClient};
+pub use client::{ClientConfig, ClientError, InitConnection, MtProtoClient, ResumeState};
+pub use obfuscate::{ObfuscatedError, ObfuscatedHeader, ObfuscatedStream, prepare};
+pub use store::{StoreError, StoredSession, open as open_stored_session, seal as seal_session};
 
 use mtcore_buffer::{BufferError, LimitedBuffer};
 use mtcore_framing::{Decode, Decoder, Encoder, FrameError, Item, Transport, client_preamble};
 use mtcore_types::{MemoryBudget, ResourceLimits};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -44,8 +48,37 @@ impl std::error::Error for NetworkError {
 }
 
 #[derive(Debug)]
+enum Stream {
+    Plain(Box<TcpStream>),
+    Obfuscated(Box<ObfuscatedStream>),
+}
+
+impl Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(stream) => std::io::Read::read(stream, buffer),
+            Self::Obfuscated(stream) => stream.read(buffer),
+        }
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.write_all(data),
+            Self::Obfuscated(stream) => stream.write_all(data),
+        }
+    }
+
+    fn shutdown(&mut self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.shutdown(how),
+            Self::Obfuscated(stream) => stream.shutdown(how),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct TcpTransport {
-    stream: TcpStream,
+    stream: Stream,
     input: LimitedBuffer,
     decoder: Decoder,
     encoder: Encoder,
@@ -76,7 +109,42 @@ impl TcpTransport {
             .write_all(client_preamble(transport))
             .map_err(NetworkError::Io)?;
         Ok(Self {
-            stream,
+            stream: Stream::Plain(Box::new(stream)),
+            input: LimitedBuffer::with_budget(limits.max_buffer_bytes, &budget),
+            decoder: Decoder::new(transport, limits.max_frame_bytes),
+            encoder: Encoder::new(transport, limits.max_frame_bytes),
+            budget,
+            max_buffer_bytes: limits.max_buffer_bytes,
+            closed: false,
+        })
+    }
+
+    pub fn connect_obfuscated(
+        address: SocketAddr,
+        transport: Transport,
+        limits: ResourceLimits,
+        budget: MemoryBudget,
+        timeout: Duration,
+        random: &mut dyn mtcore_crypto::RandomSource,
+    ) -> Result<Self, NetworkError> {
+        if timeout.is_zero() || limits.max_buffer_bytes == 0 {
+            return Err(NetworkError::InvalidConfig);
+        }
+        let tag = match transport {
+            Transport::Abridged => 0xefef_efef,
+            Transport::Intermediate => 0xeeee_eeee,
+            Transport::PaddedIntermediate => 0xdddd_dddd,
+            Transport::Full => return Err(NetworkError::InvalidConfig),
+        };
+        let stream =
+            ObfuscatedStream::connect(address, tag, timeout, random).map_err(
+                |error| match error {
+                    ObfuscatedError::Io(error) => NetworkError::Io(error),
+                    ObfuscatedError::Crypto(_) => NetworkError::InvalidConfig,
+                },
+            )?;
+        Ok(Self {
+            stream: Stream::Obfuscated(Box::new(stream)),
             input: LimitedBuffer::with_budget(limits.max_buffer_bytes, &budget),
             decoder: Decoder::new(transport, limits.max_frame_bytes),
             encoder: Encoder::new(transport, limits.max_frame_bytes),

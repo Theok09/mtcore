@@ -4,6 +4,8 @@
 
 This document describes the implemented contract, the wire facts that were verified against a live server, and the parts that remain unimplemented. It is not a security audit and not a claim of full Telegram client compatibility.
 
+Implemented beyond the first cut: temporary authorization keys, `gzip_packed`, automatic resend after `bad_msg_notification` and timeouts, update-state and difference plumbing, DC option typing with migration errors, encrypted session persistence with resume, and TL builders plus SRP for user login. Live verification exists for the handshake, ping, salts and the API layer; login and transport obfuscation are not verified against a live server. Details follow.
+
 ## Crate boundaries
 
 - `mtcore-crypto` depends on `aes`, `sha1`, `sha2`, `num-bigint`, `num-traits` and `getrandom`. It provides SHA-1 and SHA-256, AES-256 in IGE mode, RSA public keys with Telegram `RSA_PAD` encryption, modular exponentiation, Miller-Rabin primality and safe-prime checks, quadratic-residue testing, and 64-bit semiprime factorization.
@@ -80,3 +82,35 @@ Local verification for this change set:
 Not verified: any authenticated user session, layer-specific method coverage, temporary keys and PFS, transport obfuscation, `gzip_packed` bodies, multiple data centers and migration, reconnection with message replay, resend after `bad_msg_notification`, persistent session recovery against a live server, sustained use under real network conditions, and behaviour of peers other than the current Telegram test DC.
 
 Sources: https://core.telegram.org/mtproto/auth_key, https://core.telegram.org/mtproto/description, https://core.telegram.org/mtproto/service_messages, https://core.telegram.org/mtproto/service_messages_about_messages, https://core.telegram.org/mtproto/samples-auth_key.
+
+
+## Temporary keys, compression and resends
+
+- `Handshake::start_temporary` sends `p_q_inner_data_temp_dc` with `expires_in` and requires an expiry between 300 and 86400 seconds. The resulting key is a temporary key: it is not bound to an account until `auth.bindTempAuthKey` succeeds.
+- `bind_auth_key_inner` builds the forty-byte binding object; `encrypt_bind_message` and `decrypt_bind_message` implement the documented legacy (MTProto 1.0) encryption of that object under the permanent key, including the `random:int128` prefix, `msg_id`, zero `seqno`, `msg_len`, SHA-1 message key and the v1 AES key derivation. The binding query itself is not yet invoked by `MtProtoClient`, because binding requires an authorized account.
+- `gzip_packed` bodies are decompressed in both positions where they occur: as a whole message body and as an `rpc_result` result. Decompression is bounded by `Session::set_decompressed_limit` (default 1 MiB) and a corrupt, truncated or oversized stream is a typed decode failure rather than a panic.
+- `MtProtoClient` keeps a bounded retry loop: a read timeout, `bad_msg_notification` for the in-flight `msg_id`, or `bad_server_salt` for it cause the request body to be re-encoded with a fresh `msg_id` after adopting a corrected salt or clock offset. Clock offsets move by one second on codes 16 and 17. Exhausting `max_attempts` returns `ClientError::RetriesExhausted`. Unacknowledged resend via `msgs_state_req`, `rpc_drop_answer` and `destroy_session` is still absent.
+
+## Update state and gaps
+
+`get_state_request`, `get_difference_request`, `parse_state`, `is_updates_too_long` and the `difference_is_*` helpers cover the transport-independent parts of gap recovery, and `MtProtoClient::request_update_state`/`request_difference` invoke them. Applying a difference requires per-update `pts` extraction, which needs a schema-aware decoder that this workspace does not have; the raw difference body is therefore handed to the caller. A content-related `updatesTooLong` or `new_session_created` is the only automatic gap signal.
+
+## Data centers and migration
+
+`ClientError::Migration { dc }` is produced from `PHONE_MIGRATE_*`, `NETWORK_MIGRATE_*` and `FILE_MIGRATE_*` RPC errors, so a caller can reconnect to the reported DC. Parsing `config.dc_options` is not implemented because that requires field-by-field knowledge of a schema whose layout changes with the API layer; callers supply the DC address per connection, and `ResumeState` records the DC id that produced a saved session.
+
+## Session persistence
+
+`mtcore_network::seal_session` and `open_stored_session` store the authorization key, session state, DC id and server time in a versioned blob. The blob is encrypted with AES-256-IGE under `SHA256("mtcore-session-v1" || secret)` and authenticated with `HMAC-SHA256` under `SHA256("mtcore-session-mac" || secret)` over the version, IV and ciphertext. A wrong secret, tampered byte, truncated file or unknown version is a typed `StoreError`. The scheme is this project's own format, not a standard container, and the secret is caller-supplied. `MtProtoClient::save` produces the blob and `ClientConfig::resume` skips the handshake and continues the saved session.
+
+## User login and two-factor SRP
+
+`send_code_request`, `sign_in_request`, `check_password_request` and `get_password_request` build the login queries; `parse_sent_code` and `parse_password` read the parts a client needs (code hash, delivery method, timeout, SRP parameters). `mtcore_crypto::srp_client` computes `A` and `M1` for the `passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow` algorithm with the exact Telegram construction: `PH1` and `PH2` use salted SHA-256 around a PBKDF2-HMAC-SHA512 stretch, `k = H(p || g)`, `u = H(A || B)`, and `M1 = H(H(p) xor H(g) || H(salt1) || H(salt2) || A || B || K)`.
+
+Verification for this part: HMAC-SHA256, HMAC-SHA512 and PBKDF2-HMAC-SHA512 match independent vectors, and the SRP client proof matches a server-side computation written separately in the test. No live login, code delivery, sign-in or 2FA check was performed, because no registered `api_id`/`api_hash` or phone number was available. `auth.sentCode` delivery types beyond app, SMS, call, flash call and missed call are reported as unsupported.
+
+## Transport obfuscation
+
+`mtcore_network::prepare` builds the 64-byte obfuscation header: random bytes with the transport tag at 56..60, the first 56 bytes masked with AES-256-CTR keyed by bytes 8..40 and 40..56, and the resulting wire header rejected if it resembles HTTP verbs, the plain transports or begins with `0xef`. Both directions derive their streams from the wire header, with the server-to-client direction keyed from the reversed header. `ObfuscatedStream` applies the stream to every read and write and `TcpTransport::connect_obfuscated` exposes it through `ClientConfig::obfuscate`.
+
+Local tests cover header construction, tag placement, the forbidden-prefix rule and a two-sided stream round trip. Repeated attempts to complete a handshake over an obfuscated connection to Telegram test DC 2 timed out, so this path is **not verified against a live server** and its header/stream convention should be treated as provisional.

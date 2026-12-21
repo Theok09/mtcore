@@ -1,6 +1,8 @@
 pub const REQ_PQ_MULTI: u32 = 0xbe7e_8ef1;
 pub const RES_PQ: u32 = 0x0516_2463;
 pub const P_Q_INNER_DATA_DC: u32 = 0xa9f5_5f95;
+pub const P_Q_INNER_DATA_TEMP_DC: u32 = 0x56fd_df88;
+pub const BIND_AUTH_KEY_INNER: u32 = 0x75a3_f765;
 pub const REQ_DH_PARAMS: u32 = 0xd712_e4be;
 pub const SERVER_DH_PARAMS_FAIL: u32 = 0x79cb_045d;
 pub const SERVER_DH_PARAMS_OK: u32 = 0xd0e8_075c;

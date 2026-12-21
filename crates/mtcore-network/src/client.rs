@@ -2,8 +2,9 @@ use crate::{NetworkError, TcpTransport};
 use mtcore_crypto::{CryptoError, RandomSource, RsaPublicKey, SystemRandom};
 use mtcore_framing::{Item, Transport};
 use mtcore_mtproto::{
-    AuthKey, Handshake, HandshakeError, Incoming, Outcome, Session, SessionError, UnencryptedError,
-    UnencryptedMessage,
+    AuthKey, Handshake, HandshakeError, HandshakeMode, Incoming, Outcome, Session, SessionError,
+    SessionState, UnencryptedError, UnencryptedMessage, UpdateState, check_password_request,
+    get_difference_request, get_state_request, parse_state, send_code_request, sign_in_request,
 };
 use mtcore_types::{MemoryBudget, ResourceLimits};
 use std::collections::VecDeque;
@@ -26,6 +27,8 @@ pub enum ClientError {
     Rpc { code: i32, message: String },
     Timeout,
     BadMessage { message_id: i64, code: i32 },
+    Migration { dc: i32 },
+    RetriesExhausted,
     Closed,
     Unsupported,
 }
@@ -40,6 +43,10 @@ impl std::fmt::Display for ClientError {
             Self::Unencrypted(error) => write!(formatter, "unencrypted message failure: {error}"),
             Self::Rpc { code, message } => write!(formatter, "RPC error {code}: {message}"),
             Self::Timeout => formatter.write_str("timed out waiting for a response"),
+            Self::Migration { dc } => {
+                write!(formatter, "the account must migrate to data center {dc}")
+            }
+            Self::RetriesExhausted => formatter.write_str("request retries were exhausted"),
             Self::BadMessage { message_id, code } => {
                 write!(
                     formatter,
@@ -97,6 +104,14 @@ pub struct InitConnection<'a> {
 }
 
 #[derive(Debug, Clone)]
+pub struct ResumeState {
+    pub auth_key: AuthKey,
+    pub session: SessionState,
+    pub dc: i32,
+    pub server_time: i32,
+}
+
+#[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub address: SocketAddr,
     pub dc: i32,
@@ -107,6 +122,10 @@ pub struct ClientConfig {
     pub timeout: Duration,
     pub server_keys: Vec<RsaPublicKey>,
     pub session_id: Option<i64>,
+    pub obfuscate: bool,
+    pub temporary_key_expiry: Option<i32>,
+    pub max_attempts: u32,
+    pub resume: Option<ResumeState>,
 }
 
 #[derive(Debug)]
@@ -117,6 +136,9 @@ pub struct MtProtoClient {
     server_time: i32,
     clock_offset: i64,
     updates: VecDeque<Vec<u8>>,
+    max_attempts: u32,
+    dc: i32,
+    mode: HandshakeMode,
     closed: bool,
 }
 
@@ -130,20 +152,56 @@ fn unix_time() -> i64 {
 impl MtProtoClient {
     pub fn connect(config: ClientConfig) -> Result<Self, ClientError> {
         let mut random = SystemRandom::new();
-        let mut transport = TcpTransport::connect(
-            config.address,
-            config.transport,
-            config.limits,
-            config.budget.clone(),
-            config.timeout,
-        )?;
+        let mut transport = if config.obfuscate {
+            TcpTransport::connect_obfuscated(
+                config.address,
+                config.transport,
+                config.limits,
+                config.budget.clone(),
+                config.timeout,
+                &mut random,
+            )?
+        } else {
+            TcpTransport::connect(
+                config.address,
+                config.transport,
+                config.limits,
+                config.budget.clone(),
+                config.timeout,
+            )?
+        };
+        let max_attempts = config.max_attempts.max(1);
+        if let Some(resume) = &config.resume {
+            let session = Session::with_state(resume.auth_key.clone(), resume.session)?;
+            return Ok(Self {
+                transport,
+                session,
+                auth_key: resume.auth_key.clone(),
+                server_time: resume.server_time,
+                clock_offset: 0,
+                updates: VecDeque::new(),
+                max_attempts,
+                dc: resume.dc,
+                mode: HandshakeMode::Permanent,
+                closed: false,
+            });
+        }
         let clock = unix_time();
-        let (mut handshake, body) = Handshake::start(
-            config.server_keys.clone(),
-            config.dc,
-            config.test,
-            &mut random,
-        )?;
+        let (mut handshake, body) = match config.temporary_key_expiry {
+            Some(expires_in) => Handshake::start_temporary(
+                config.server_keys.clone(),
+                config.dc,
+                config.test,
+                expires_in,
+                &mut random,
+            )?,
+            None => Handshake::start(
+                config.server_keys.clone(),
+                config.dc,
+                config.test,
+                &mut random,
+            )?,
+        };
         let request = UnencryptedMessage {
             msg_id: handshake.next_message_id(clock),
             body,
@@ -186,8 +244,40 @@ impl MtProtoClient {
             server_time,
             clock_offset,
             updates: VecDeque::new(),
+            max_attempts,
+            dc: config.dc,
+            mode: handshake.mode(),
             closed: false,
         })
+    }
+
+    pub fn mode(&self) -> HandshakeMode {
+        self.mode
+    }
+
+    pub fn dc(&self) -> i32 {
+        self.dc
+    }
+
+    pub fn resume_state(&self) -> ResumeState {
+        ResumeState {
+            auth_key: self.auth_key.clone(),
+            session: self.session.state(),
+            dc: self.dc,
+            server_time: self.server_time,
+        }
+    }
+
+    pub fn save(&self, secret: &[u8]) -> Result<Vec<u8>, ClientError> {
+        let stored = crate::store::StoredSession {
+            auth_key: self.auth_key.clone(),
+            session: self.session.state(),
+            dc: self.dc,
+            server_time: self.server_time,
+        };
+        let mut random = SystemRandom::new();
+        crate::store::seal(secret, &stored, &mut random)
+            .map_err(|_| ClientError::Crypto(CryptoError::Entropy))
     }
 
     pub fn auth_key(&self) -> &AuthKey {
@@ -216,6 +306,53 @@ impl MtProtoClient {
 
     pub fn invoke(&mut self, body: &[u8]) -> Result<Vec<u8>, ClientError> {
         self.round_trip(body, true)
+    }
+
+    pub fn request_update_state(&mut self) -> Result<UpdateState, ClientError> {
+        let response = self.invoke(&get_state_request())?;
+        parse_state(&response).map_err(|_| ClientError::Unsupported)
+    }
+
+    pub fn request_difference(&mut self, state: &UpdateState) -> Result<Vec<u8>, ClientError> {
+        let request = get_difference_request(state).map_err(|_| ClientError::Unsupported)?;
+        self.invoke(&request)
+    }
+
+    pub fn send_code(
+        &mut self,
+        phone_number: &str,
+        api_id: i32,
+        api_hash: &str,
+        init: &InitConnection<'_>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let request = send_code_request(phone_number, api_id, api_hash)
+            .map_err(|_| ClientError::Unsupported)?;
+        self.invoke_api(&request, init)
+    }
+
+    pub fn sign_in(
+        &mut self,
+        phone_number: &str,
+        phone_code_hash: &str,
+        code: Option<&str>,
+        email_verification: Option<&str>,
+        init: &InitConnection<'_>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let request = sign_in_request(phone_number, phone_code_hash, code, email_verification)
+            .map_err(|_| ClientError::Unsupported)?;
+        self.invoke_api(&request, init)
+    }
+
+    pub fn check_password(
+        &mut self,
+        srp_id: i64,
+        public: &[u8; 256],
+        proof: &[u8; 32],
+        init: &InitConnection<'_>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let request =
+            check_password_request(srp_id, public, proof).map_err(|_| ClientError::Unsupported)?;
+        self.invoke_api(&request, init)
     }
 
     pub fn invoke_api(
@@ -285,26 +422,74 @@ impl MtProtoClient {
         if self.closed {
             return Err(ClientError::Closed);
         }
-        let mut random = SystemRandom::new();
-        let (payload, request_id) =
-            self.session
-                .encode_single(body, content_related, self.now(), &mut random)?;
-        self.transport.send(&payload, &[], false)?;
+        let mut attempt = 0u32;
         loop {
-            for incoming in self.read_incoming()? {
-                match incoming {
-                    Incoming::RpcResult {
-                        request_id: id,
-                        body,
-                    } if id == request_id => return Ok(body),
-                    Incoming::RpcError {
-                        request_id: id,
-                        code,
-                        message,
-                    } if id == request_id => return Err(ClientError::Rpc { code, message }),
-                    Incoming::Pong { ping_id, .. } => return Ok(ping_id.to_le_bytes().to_vec()),
-                    other => self.consume(other)?,
+            attempt += 1;
+            let mut random = SystemRandom::new();
+            let (payload, request_id) =
+                self.session
+                    .encode_single(body, content_related, self.now(), &mut random)?;
+            self.transport.send(&payload, &[], false)?;
+            let mut resend = false;
+            loop {
+                let incoming = match self.read_incoming() {
+                    Ok(items) => items,
+                    Err(ClientError::Timeout) => {
+                        resend = true;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                };
+                for item in incoming {
+                    match item {
+                        Incoming::RpcResult {
+                            request_id: id,
+                            body,
+                        } if id == request_id => return Ok(body),
+                        Incoming::RpcError {
+                            request_id: id,
+                            code,
+                            message,
+                        } if id == request_id => {
+                            if let Some(dc) = migration_target(&message) {
+                                return Err(ClientError::Migration { dc });
+                            }
+                            return Err(ClientError::Rpc { code, message });
+                        }
+                        Incoming::BadMessage {
+                            bad_message_id,
+                            error_code,
+                        } if bad_message_id == request_id => {
+                            match error_code {
+                                16 => self.clock_offset = self.clock_offset.saturating_add(1),
+                                17 => self.clock_offset = self.clock_offset.saturating_sub(1),
+                                _ => {}
+                            }
+                            resend = true;
+                        }
+                        Incoming::BadServerSalt {
+                            bad_message_id,
+                            new_salt,
+                            ..
+                        } if bad_message_id == request_id => {
+                            self.session.set_salt(new_salt);
+                            resend = true;
+                        }
+                        Incoming::Pong { ping_id, .. } => {
+                            return Ok(ping_id.to_le_bytes().to_vec());
+                        }
+                        other => self.consume(other)?,
+                    }
                 }
+                if resend {
+                    break;
+                }
+            }
+            if !resend {
+                continue;
+            }
+            if attempt >= self.max_attempts {
+                return Err(ClientError::RetriesExhausted);
             }
         }
     }
@@ -368,6 +553,15 @@ impl MtProtoClient {
         self.transport.close().map_err(NetworkError::Io)?;
         Ok(())
     }
+}
+
+pub fn migration_target(message: &str) -> Option<i32> {
+    for prefix in ["PHONE_MIGRATE_", "NETWORK_MIGRATE_", "FILE_MIGRATE_"] {
+        if let Some(value) = message.strip_prefix(prefix) {
+            return value.trim().parse::<i32>().ok();
+        }
+    }
+    None
 }
 
 fn next_frame(transport: &mut TcpTransport) -> Result<Vec<u8>, ClientError> {

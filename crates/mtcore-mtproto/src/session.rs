@@ -1,4 +1,5 @@
 use crate::auth::AuthKey;
+use crate::gzip::{self, DEFAULT_DECOMPRESSED_LIMIT};
 use crate::tl::{
     BAD_MSG_NOTIFICATION, BAD_SERVER_SALT, FUTURE_SALTS, GZIP_PACKED, MSG_CONTAINER, MSGS_ACK,
     NEW_SESSION_CREATED, PING, PING_DELAY_DISCONNECT, PONG, RPC_ERROR, RPC_RESULT, UPDATE_SHORT,
@@ -202,6 +203,7 @@ pub struct Session {
     message_counter: i64,
     pending_acks: Vec<i64>,
     seen: VecDeque<i64>,
+    decompressed_limit: usize,
 }
 
 fn read_vector_count(reader: &mut TlReader<'_>, maximum: usize) -> Result<usize, SessionError> {
@@ -269,6 +271,7 @@ impl Session {
             message_counter: 0,
             pending_acks: Vec::new(),
             seen: VecDeque::with_capacity(REPLAY_WINDOW),
+            decompressed_limit: DEFAULT_DECOMPRESSED_LIMIT,
         })
     }
 
@@ -298,6 +301,14 @@ impl Session {
 
     pub fn salt(&self) -> i64 {
         self.salt
+    }
+
+    pub fn set_decompressed_limit(&mut self, limit: usize) {
+        self.decompressed_limit = limit.max(1);
+    }
+
+    pub fn decompressed_limit(&self) -> usize {
+        self.decompressed_limit
     }
 
     pub fn set_salt(&mut self, salt: i64) {
@@ -584,8 +595,9 @@ impl Session {
                 Ok(())
             }
             GZIP_PACKED => {
-                incoming.push(Incoming::Compressed { constructor });
-                Ok(())
+                let packed = gzip::decompress(body, self.decompressed_limit)
+                    .map_err(|_| SessionError::InvalidLength)?;
+                self.dispatch(&packed, seq_no, msg_id, incoming)
             }
             RPC_RESULT => {
                 let request_id = reader.read_i64()?;
@@ -606,10 +618,16 @@ impl Session {
                         message,
                     });
                 } else {
-                    incoming.push(Incoming::RpcResult {
-                        request_id,
-                        body: result.to_vec(),
-                    });
+                    let body = if result.len() >= 4
+                        && u32::from_le_bytes(result[..4].try_into().unwrap_or_default())
+                            == gzip::GZIP_CONSTRUCTOR
+                    {
+                        gzip::decompress(result, self.decompressed_limit)
+                            .map_err(|_| SessionError::InvalidLength)?
+                    } else {
+                        result.to_vec()
+                    };
+                    incoming.push(Incoming::RpcResult { request_id, body });
                 }
                 Ok(())
             }

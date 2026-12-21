@@ -1,17 +1,26 @@
 #![forbid(unsafe_code)]
 
 mod base64;
+mod ctr;
 mod hash;
+mod hmac;
 mod ige;
 mod key;
 mod numbers;
 mod random;
+mod srp;
 
-pub use hash::{sha1, sha256};
+pub use ctr::AesCtr;
+pub use hash::{sha1, sha256, sha512};
+pub use hmac::{hmac_sha256, hmac_sha512, pbkdf2_sha512};
 pub use ige::{ige_decrypt, ige_encrypt};
 pub use key::RsaPublicKey;
 pub use numbers::{factorize, generator_is_quadratic_residue, is_prime, is_safe_prime, modpow};
 pub use random::{RandomSource, SystemRandom};
+pub use srp::{
+    SRP_MODULUS_BYTES, SrpParameters, SrpProof, fixed, generator_padded, multiplier, password_hash,
+    srp_client,
+};
 
 pub const AES_BLOCK_BYTES: usize = 16;
 pub const AES_IGE_KEY_BYTES: usize = 32;
@@ -31,6 +40,7 @@ pub enum CryptoError {
     NotPrime,
     NotSafePrime,
     NoFactorization,
+    InvalidParameters,
 }
 
 impl std::fmt::Display for CryptoError {
@@ -45,6 +55,7 @@ impl std::fmt::Display for CryptoError {
             Self::NotPrime => formatter.write_str("value is not prime"),
             Self::NotSafePrime => formatter.write_str("value is not a safe prime"),
             Self::NoFactorization => formatter.write_str("no prime factorization found"),
+            Self::InvalidParameters => formatter.write_str("invalid protocol parameters"),
         }
     }
 }
