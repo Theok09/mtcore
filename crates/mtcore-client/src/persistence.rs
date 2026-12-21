@@ -91,7 +91,7 @@ pub fn decode(bytes: &[u8]) -> Result<ResumeState, PersistError> {
     key.copy_from_slice(&body[..AUTH_KEY_BYTES]);
     let auth_key = AuthKey::new(key);
     let mut position = AUTH_KEY_BYTES;
-    let mut take_i64 = |offset: &mut usize| -> i64 {
+    let take_i64 = |offset: &mut usize| -> i64 {
         let value = i64::from_le_bytes(body[*offset..*offset + 8].try_into().unwrap_or_default());
         *offset += 8;
         value
