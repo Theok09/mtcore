@@ -724,7 +724,19 @@ impl Session {
                 for frame in &chunk {
                     match pool_ref.as_ref() {
                         Some(buffer_pool) => {
-                            let mut buffer = buffer_pool.take();
+                            let mut buffer = match buffer_pool.try_take() {
+                                Some(buffer) => buffer,
+                                None => {
+                                    let mut plaintext = Vec::new();
+                                    if let Err(error) = open_frame(&auth_key, frame, &mut plaintext)
+                                    {
+                                        failure = Some(error);
+                                        break;
+                                    }
+                                    plaintexts.push(Planned::Owned(plaintext));
+                                    continue;
+                                }
+                            };
                             let plaintext = buffer.ensure_capacity(frame.len());
                             if let Err(error) = open_frame(&auth_key, frame, plaintext) {
                                 failure = Some(error);

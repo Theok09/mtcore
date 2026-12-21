@@ -1,3 +1,4 @@
+use mtcore_types::MemoryBudget;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,10 +24,24 @@ struct Shared {
     limit: usize,
     reused: AtomicUsize,
     created: AtomicUsize,
+    exhausted: AtomicUsize,
+    budget: Option<MemoryBudget>,
+    scrub: bool,
 }
 
 impl BufferPool {
     pub fn new(size_class: usize, limit: usize) -> Self {
+        Self::with_budget(size_class, limit, None)
+    }
+
+    pub fn without_scrub(mut self) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.scrub = false;
+        }
+        self
+    }
+
+    pub fn with_budget(size_class: usize, limit: usize, budget: Option<MemoryBudget>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 free: Mutex::new(Vec::new()),
@@ -34,8 +49,50 @@ impl BufferPool {
                 limit: limit.max(1),
                 reused: AtomicUsize::new(0),
                 created: AtomicUsize::new(0),
+                exhausted: AtomicUsize::new(0),
+                budget,
+                scrub: true,
             }),
         }
+    }
+
+    pub fn try_take(&self) -> Option<PooledBuffer> {
+        let reservation = match &self.shared.budget {
+            Some(budget) => {
+                let mut reservation = budget.reservation();
+                match reservation.try_grow(self.shared.size_class) {
+                    Ok(()) => Some(reservation),
+                    Err(_) => {
+                        self.shared.exhausted.fetch_add(1, Ordering::Relaxed);
+                        return None;
+                    }
+                }
+            }
+            None => None,
+        };
+        let mut free = match self.shared.free.lock() {
+            Ok(free) => free,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let buffer = match free.pop() {
+            Some(buffer) => {
+                self.shared.reused.fetch_add(1, Ordering::Relaxed);
+                buffer
+            }
+            None => {
+                self.shared.created.fetch_add(1, Ordering::Relaxed);
+                Vec::with_capacity(self.shared.size_class)
+            }
+        };
+        Some(PooledBuffer::wrap(
+            buffer,
+            Arc::clone(&self.shared),
+            reservation,
+        ))
+    }
+
+    pub fn exhausted(&self) -> usize {
+        self.shared.exhausted.load(Ordering::Relaxed)
     }
 
     pub fn take(&self) -> PooledBuffer {
@@ -45,12 +102,13 @@ impl BufferPool {
         };
         if let Some(buffer) = free.pop() {
             self.shared.reused.fetch_add(1, Ordering::Relaxed);
-            return PooledBuffer::wrap(buffer, Arc::clone(&self.shared));
+            return PooledBuffer::wrap(buffer, Arc::clone(&self.shared), None);
         }
         self.shared.created.fetch_add(1, Ordering::Relaxed);
         PooledBuffer::wrap(
             Vec::with_capacity(self.shared.size_class),
             Arc::clone(&self.shared),
+            None,
         )
     }
 
@@ -81,14 +139,20 @@ pub struct PooledBuffer {
 struct Inner {
     bytes: Option<Vec<u8>>,
     shared: Arc<Shared>,
+    reservation: Option<mtcore_types::Reservation>,
 }
 
 impl PooledBuffer {
-    fn wrap(buffer: Vec<u8>, shared: Arc<Shared>) -> Self {
+    fn wrap(
+        buffer: Vec<u8>,
+        shared: Arc<Shared>,
+        reservation: Option<mtcore_types::Reservation>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 bytes: Some(buffer),
                 shared,
+                reservation,
             }),
         }
     }
@@ -138,13 +202,18 @@ impl Clone for PooledBuffer {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        drop(self.reservation.take());
         let Some(mut buffer) = self.bytes.take() else {
             return;
         };
+        if self.shared.scrub {
+            let used = buffer.len();
+            buffer[..used].fill(0);
+        }
+        buffer.clear();
         if buffer.capacity() < self.shared.size_class {
             return;
         }
-        buffer.clear();
         let mut free = match self.shared.free.lock() {
             Ok(free) => free,
             Err(poisoned) => poisoned.into_inner(),
@@ -189,6 +258,32 @@ mod tests {
         assert_eq!(pool.reusable(), 0);
         drop(second);
         assert_eq!(pool.reusable(), 1);
+    }
+
+    #[test]
+    fn a_returned_buffer_no_longer_holds_plaintext() {
+        let pool = BufferPool::new(512, 4);
+        {
+            let mut buffer = pool.take();
+            buffer.ensure_capacity(64).extend_from_slice(&[0xab; 64]);
+            assert!(buffer.as_slice().iter().all(|byte| *byte == 0xab));
+        }
+        let buffer = pool.take();
+        assert!(buffer.as_slice().is_empty());
+        assert_eq!(buffer.as_slice().len(), 0);
+    }
+
+    #[test]
+    fn a_budget_stops_the_pool_from_handing_out_buffers() {
+        let budget = mtcore_types::MemoryBudget::new(2048);
+        let pool = BufferPool::with_budget(1024, 8, Some(budget));
+        let first = pool.try_take().expect("first buffer");
+        let second = pool.try_take().expect("second buffer");
+        assert!(pool.try_take().is_none());
+        assert_eq!(pool.exhausted(), 1);
+        drop(first);
+        assert!(pool.try_take().is_some());
+        drop(second);
     }
 
     #[test]

@@ -676,6 +676,46 @@ fn main() {
                 .expect("pooled");
             std::hint::black_box((items.len(), recycled.len()));
         });
+        for scrub in [true, false] {
+            let pool = mtcore_protocol::BufferPool::new(8 * 1024, 64);
+            let pool = if scrub { pool } else { pool.without_scrub() };
+            let buffers = Arc::new(pool);
+            let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+            session.set_buffer_pool(Arc::clone(&buffers));
+            let mut pool = WorkerPool::new(8);
+            for _ in 0..4 {
+                let frames = parallel_frames.clone();
+                let mut items = Vec::new();
+                let _ = session
+                    .decode_frames_pooled(&mut pool, frames, &mut items)
+                    .expect("warm");
+            }
+            let mut samples = Vec::with_capacity(8);
+            for _ in 0..8 {
+                let frames = parallel_frames.clone();
+                let mut items = Vec::new();
+                let start = Instant::now();
+                let recycled = session
+                    .decode_frames_pooled(&mut pool, frames, &mut items)
+                    .expect("pooled");
+                samples.push(start.elapsed());
+                std::hint::black_box((items.len(), recycled.len()));
+            }
+            samples.sort();
+            let total: f64 = samples.iter().map(|sample| sample.as_secs_f64()).sum();
+            println!(
+                "{:<30} {:>10.1} MB/s p50 {:>7.1} us",
+                if scrub {
+                    "scrubbed buffers 8 workers"
+                } else {
+                    "unscrubbed buffers 8 workers"
+                },
+                (parallel_frames.len() as f64 * 4096.0) / (total / samples.len() as f64) / 1e6,
+                samples[samples.len() / 2].as_secs_f64() * 1e6
+            );
+            pool.shutdown();
+        }
+
         println!(
             "{:<30} {:>10.2} us p50 {:>7.2} us",
             "buffer pool reuse",

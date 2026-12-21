@@ -175,3 +175,18 @@ workers, and asking for all ten cores is statistically the same as eight. macOS
 gives no supported way to pin a thread to a core class without leaving safe
 Rust, so the policy is a worker ceiling rather than a scheduler: `max_workers`
 of 0 means one worker per core, which the pool never exceeds.
+
+### Scrubbing plaintext buffers
+
+Returning a plaintext buffer to the pool scrubs it first. Three paired runs of 64
+frames of 4 KiB on eight workers:
+
+| run | scrubbed | unscrubbed |
+| ---: | ---: | ---: |
+| 1 | 2361 MB/s | 2470 MB/s |
+| 2 | 2274 MB/s | 2347 MB/s |
+| 3 | 2259 MB/s | 2521 MB/s |
+
+Zeroing costs roughly 4-10%, which is the price of not leaving decrypted messages
+in freed memory. Scrubbing is the default; `BufferPool::without_scrub` exists for
+callers who measure that they cannot afford it.

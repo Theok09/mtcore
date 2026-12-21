@@ -65,3 +65,21 @@ A reconnection reuses the authentication key and the session, so the peer is
 still able to answer a status query about a message that was sent before the
 connection broke. A reconnection that had to create a new session would lose
 that ability, which is why the client resumes instead of starting over.
+
+## Plaintext retention in the buffer pool
+
+A plaintext buffer returns to the pool rather than to the allocator, so the
+decrypted message would stay readable in process memory for as long as the buffer
+sat in the free list. Buffers are therefore zeroed before they are returned, and
+a buffer too small for its size class is zeroed and dropped.
+
+The pool itself is bounded twice: its free list holds at most a fixed number of
+buffers, and, when it is given a budget, taking a buffer reserves its size class
+from that budget and releases it when the last body view drops. A request that
+cannot be reserved falls back to a fresh allocation instead of failing, so an
+exhausted budget degrades throughput rather than breaking a call. The client
+gives its pool a quarter of the configured memory budget.
+
+What this does not cover: the caller's own copy of a response body, the pages the
+allocator keeps after a buffer is dropped, and any core dump or swap file. None
+of those are reachable from this crate without operating-system support.
