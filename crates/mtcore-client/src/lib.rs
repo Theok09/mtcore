@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod binding;
 mod client;
 pub mod config;
 pub mod dc;
@@ -9,6 +10,7 @@ mod rpc;
 mod scheduler;
 mod updates;
 
+pub use binding::{BindError, BindRequest, build_bind_request};
 pub use client::{ClientError, MtProtoClient};
 pub use config::{ClientConfig, ResumeState};
 pub use dc::{Config, ConfigError, DcOption, parse_config, parse_dc_options};
@@ -21,7 +23,8 @@ pub use media::{MediaError, MediaScheduler, UploadPlan, UploadRequest};
 pub use rpc::{InitConnection, migration_target, wrap_query};
 pub use scheduler::{FloodWait, RetryScheduler};
 pub use updates::{
-    DifferenceSummary, UpdateError, UpdateQueue, UpdateState, difference_constructor,
-    difference_is_empty, difference_is_slice, difference_is_too_long, get_difference_request,
-    get_state_request, is_updates_too_long, parse_state, state_from_value, summarize_difference,
+    DifferenceSummary, Observation, UpdateError, UpdateQueue, UpdateState, UpdateSynchronizer,
+    difference_constructor, difference_is_empty, difference_is_slice, difference_is_too_long,
+    get_difference_request, get_state_request, is_updates_too_long, parse_state, state_from_value,
+    summarize_difference,
 };

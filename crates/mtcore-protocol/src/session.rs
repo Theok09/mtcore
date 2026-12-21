@@ -19,6 +19,8 @@ use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
 use std::collections::VecDeque;
 
 const SERVER_TO_CLIENT_OFFSET: usize = 8;
+const OUTBOX_LIMIT: usize = 64;
+const FUTURE_SALT_LIMIT: usize = 32;
 const REPLAY_WINDOW: usize = 64;
 const SESSION_STATE_BYTES: usize = 28;
 const FUTURE_SALT: u32 = 0x0949_d9dc;
@@ -122,8 +124,17 @@ pub struct Session {
     salt: SaltBook,
     last_server_msg_id: i64,
     pending_acks: AckQueue,
+    outbox: VecDeque<Outgoing>,
+    future_salts: Vec<FutureSalt>,
     seen: VecDeque<i64>,
     decompressed_limit: usize,
+}
+
+#[derive(Debug)]
+struct Outgoing {
+    msg_id: i64,
+    seq_no: i32,
+    body: Vec<u8>,
 }
 
 fn message_keys(auth_key: &AuthKey, msg_key: &[u8], offset: usize) -> ([u8; 32], [u8; 32]) {
@@ -172,6 +183,8 @@ impl Session {
             salt: SaltBook::new(salt),
             last_server_msg_id: 0,
             pending_acks: AckQueue::default(),
+            outbox: VecDeque::new(),
+            future_salts: Vec::new(),
             seen: VecDeque::with_capacity(REPLAY_WINDOW),
             decompressed_limit: DEFAULT_DECOMPRESSED_LIMIT,
         })
@@ -216,6 +229,25 @@ impl Session {
         self.salt.adopt(salt);
     }
 
+    pub fn set_future_salts(&mut self, salts: &[FutureSalt]) {
+        self.future_salts.clear();
+        for salt in salts.iter().take(FUTURE_SALT_LIMIT) {
+            self.future_salts.push(*salt);
+        }
+        self.future_salts.sort_by_key(|salt| salt.valid_since);
+    }
+
+    pub fn rotate_salt(&mut self, unix_time: i32) -> bool {
+        match self.salt.newest_valid(&self.future_salts, unix_time) {
+            Some(candidate) => self.salt.adopt(candidate.salt),
+            None => false,
+        }
+    }
+
+    pub fn future_salt_count(&self) -> usize {
+        self.future_salts.len()
+    }
+
     pub fn acknowledge(&mut self, msg_id: i64) {
         self.pending_acks.acknowledge(msg_id);
     }
@@ -256,6 +288,15 @@ impl Session {
         unix_time: i64,
         random: &mut dyn RandomSource,
     ) -> Result<Vec<u8>, SessionError> {
+        Ok(self.encode_with_ids(messages, unix_time, random)?.0)
+    }
+
+    pub fn encode_with_ids(
+        &mut self,
+        messages: &[Message<'_>],
+        unix_time: i64,
+        random: &mut dyn RandomSource,
+    ) -> Result<(Vec<u8>, Vec<i64>), SessionError> {
         if messages.len() > MAX_CONTAINER_MESSAGES {
             return Err(SessionError::TooManyMessages);
         }
@@ -266,14 +307,18 @@ impl Session {
         if let Some(ack) = self.ack_entry(unix_time)? {
             entries.push(ack);
         }
+        let mut ids = Vec::with_capacity(messages.len());
         for message in messages {
+            let msg_id = self.next_message_id(unix_time);
+            ids.push(msg_id);
             entries.push(Entry {
-                msg_id: self.next_message_id(unix_time),
+                msg_id,
                 seq_no: self.sequence_number(message.content_related),
                 body: message.body.to_vec(),
             });
         }
-        self.encode_entries(entries, random)
+        let payload = self.encode_entries(entries, random)?;
+        Ok((payload, ids))
     }
 
     pub fn encode_single(
@@ -333,6 +378,37 @@ impl Session {
         self.seal(container_id, container_seq_no, &container_body, random)
     }
 
+    fn remember(&mut self, msg_id: i64, seq_no: i32, body: &[u8]) {
+        while self.outbox.len() >= OUTBOX_LIMIT {
+            self.outbox.pop_front();
+        }
+        self.outbox.push_back(Outgoing {
+            msg_id,
+            seq_no,
+            body: body.to_vec(),
+        });
+    }
+
+    pub fn resend(
+        &mut self,
+        msg_id: i64,
+        random: &mut dyn RandomSource,
+    ) -> Result<Option<Vec<u8>>, SessionError> {
+        let (seq_no, body) = match self.outbox.iter().find(|entry| entry.msg_id == msg_id) {
+            Some(entry) => (entry.seq_no, entry.body.clone()),
+            None => return Ok(None),
+        };
+        Ok(Some(self.seal(msg_id, seq_no, &body, random)?))
+    }
+
+    pub fn forget(&mut self, msg_id: i64) {
+        self.outbox.retain(|entry| entry.msg_id != msg_id);
+    }
+
+    pub fn outbox_len(&self) -> usize {
+        self.outbox.len()
+    }
+
     fn seal(
         &mut self,
         msg_id: i64,
@@ -361,6 +437,7 @@ impl Session {
         payload.extend_from_slice(&self.auth_key.id().to_le_bytes());
         payload.extend_from_slice(&msg_key);
         payload.extend_from_slice(&plaintext);
+        self.remember(msg_id, seq_no, body);
         Ok(payload)
     }
 

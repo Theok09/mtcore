@@ -499,3 +499,37 @@ fn tl_bytes_helper_matches_wire_padding() {
     );
     assert_eq!(position, 260);
 }
+
+#[test]
+fn rotates_to_the_newest_valid_future_salt() {
+    use mtcore_protocol::{FutureSalt, Session};
+    let auth_key = AuthKey::new([0x31; 256]);
+    let mut session = Session::new(auth_key, 5, 100).expect("session");
+    session.set_future_salts(&[
+        FutureSalt {
+            valid_since: 200,
+            valid_until: 400,
+            salt: 201,
+        },
+        FutureSalt {
+            valid_since: 300,
+            valid_until: 500,
+            salt: 301,
+        },
+        FutureSalt {
+            valid_since: 600,
+            valid_until: 700,
+            salt: 601,
+        },
+    ]);
+    assert_eq!(session.future_salt_count(), 3);
+    assert!(!session.rotate_salt(150));
+    assert_eq!(session.salt(), 100);
+    assert!(session.rotate_salt(350));
+    assert_eq!(session.salt(), 301);
+    assert!(!session.rotate_salt(350));
+    assert!(session.rotate_salt(650));
+    assert_eq!(session.salt(), 601);
+    assert!(!session.rotate_salt(900));
+    assert_eq!(session.salt(), 601);
+}

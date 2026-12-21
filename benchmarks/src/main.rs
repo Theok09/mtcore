@@ -3,7 +3,75 @@ use mtcore_framing::{Decode, Decoder, Encoder, Transport};
 use mtcore_protocol::{AuthKey, Incoming, Session};
 use mtcore_schema::Schema;
 use mtcore_tl::{TlReader, TlWriter};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+struct CountingAllocator;
+
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(pointer, layout) }
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        ALLOCATED_BYTES.fetch_add(size.saturating_sub(layout.size()), Ordering::Relaxed);
+        unsafe { System.realloc(pointer, layout, size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+fn measure_allocations(label: &str, iterations: u32, mut work: impl FnMut()) {
+    let allocations = ALLOCATIONS.load(Ordering::Relaxed);
+    let bytes = ALLOCATED_BYTES.load(Ordering::Relaxed);
+    for _ in 0..iterations {
+        work();
+    }
+    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - allocations;
+    let bytes = ALLOCATED_BYTES.load(Ordering::Relaxed) - bytes;
+    println!(
+        "{label:<30} {:>10.2} allocs/op {:>10.1} bytes/op",
+        allocations as f64 / f64::from(iterations),
+        bytes as f64 / f64::from(iterations)
+    );
+}
+
+fn process_cpu_seconds() -> f64 {
+    let pid = std::process::id().to_string();
+    let output = std::process::Command::new("ps")
+        .args(["-o", "time=", "-p", &pid])
+        .output();
+    let text = match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        Err(_) => return 0.0,
+    };
+    let mut parts = text.split(':').rev();
+    let seconds: f64 = parts
+        .next()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(0.0);
+    let minutes: f64 = parts
+        .next()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(0.0);
+    let hours: f64 = parts
+        .next()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(0.0);
+    hours * 3600.0 + minutes * 60.0 + seconds
+}
 
 fn report(label: &str, iterations: u32, elapsed: Duration) {
     println!(
@@ -234,6 +302,68 @@ fn main() {
         std::mem::size_of_val(&sessions[0])
     );
     drop(sessions);
+
+    measure_allocations("session seal allocations", 2_000, || {
+        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+        let (sealed, _) = session
+            .encode_single(&body, true, 1_783_000_000, &mut random)
+            .expect("encode");
+        std::hint::black_box(sealed);
+    });
+    measure_allocations("session open allocations", 2_000, || {
+        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+        std::hint::black_box(session.decode(&payloads[0]).is_err());
+    });
+    measure_allocations("schema decode allocations", 2_000, || {
+        std::hint::black_box(schema.decode(&dc_options).expect("decode"));
+    });
+
+    let idle_start = process_cpu_seconds();
+    let wall_start = Instant::now();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().expect("address");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(());
+        if let Ok((stream, _)) = listener.accept() {
+            std::thread::sleep(Duration::from_millis(1_000));
+            drop(stream);
+        }
+    });
+    receiver.recv().expect("ready");
+    let stream = std::net::TcpStream::connect(address).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    let mut probe = [0u8; 1];
+    let mut stream = stream;
+    let _ = std::io::Read::read(&mut stream, &mut probe);
+    let idle_cpu = process_cpu_seconds() - idle_start;
+    let idle_wall = wall_start.elapsed().as_secs_f64();
+    println!(
+        "{:<30} {:>9.2}% over {:.2}s blocked on a read",
+        "idle CPU",
+        100.0 * idle_cpu / idle_wall.max(1e-9),
+        idle_wall
+    );
+
+    let busy_start = process_cpu_seconds();
+    let busy_wall = Instant::now();
+    while busy_wall.elapsed() < Duration::from_millis(1_000) {
+        let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+        let (sealed, _) = session
+            .encode_single(&body, true, 1_783_000_000, &mut random)
+            .expect("encode");
+        std::hint::black_box(sealed);
+    }
+    let busy_cpu = process_cpu_seconds() - busy_start;
+    let busy_elapsed = busy_wall.elapsed().as_secs_f64();
+    println!(
+        "{:<30} {:>9.2}% over {:.2}s sealing messages",
+        "busy CPU",
+        100.0 * busy_cpu / busy_elapsed.max(1e-9),
+        busy_elapsed
+    );
 
     if let Ok(path) = std::env::current_exe() {
         if let Ok(metadata) = std::fs::metadata(path) {

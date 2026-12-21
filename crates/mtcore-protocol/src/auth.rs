@@ -726,14 +726,19 @@ fn legacy_keys(permanent_key: &AuthKey, msg_key: &[u8; 16]) -> ([u8; 32], [u8; 3
     third.extend_from_slice(&key[64..96]);
     third.extend_from_slice(msg_key);
     let sha_c = sha1(&third);
+    let mut fourth = Vec::with_capacity(48);
+    fourth.extend_from_slice(msg_key);
+    fourth.extend_from_slice(&key[96..128]);
+    let sha_d = sha1(&fourth);
     let mut aes_key = [0u8; 32];
     aes_key[..8].copy_from_slice(&sha_a[..8]);
     aes_key[8..20].copy_from_slice(&sha_b[8..20]);
-    aes_key[20..].copy_from_slice(&sha_c[4..12]);
+    aes_key[20..].copy_from_slice(&sha_c[4..16]);
     let mut aes_iv = [0u8; 32];
     aes_iv[..12].copy_from_slice(&sha_a[8..20]);
     aes_iv[12..20].copy_from_slice(&sha_b[..8]);
-    aes_iv[20..].copy_from_slice(&sha_c[12..20]);
+    aes_iv[20..24].copy_from_slice(&sha_c[16..20]);
+    aes_iv[24..].copy_from_slice(&sha_d[..8]);
     (aes_key, aes_iv)
 }
 
@@ -751,14 +756,14 @@ pub fn encrypt_bind_message(
     plaintext.extend_from_slice(&0i32.to_le_bytes());
     plaintext.extend_from_slice(&(inner.len() as i32).to_le_bytes());
     plaintext.extend_from_slice(inner);
+    let digest = sha1(&plaintext);
+    let msg_key: [u8; 16] = digest[4..20].try_into().unwrap_or_default();
     let remainder = plaintext.len() % 16;
     if remainder != 0 {
         let start = plaintext.len();
         plaintext.resize(start + (16 - remainder), 0);
         random.fill(&mut plaintext[start..])?;
     }
-    let digest = sha1(&plaintext);
-    let msg_key: [u8; 16] = digest[4..20].try_into().unwrap_or_default();
     let (aes_key, aes_iv) = legacy_keys(permanent_key, &msg_key);
     ige_encrypt(&aes_key, &aes_iv, &mut plaintext)?;
     let mut output = Vec::with_capacity(AUTH_KEY_ID_BYTES + 16 + plaintext.len());
@@ -784,10 +789,6 @@ pub fn decrypt_bind_message(
     let mut plaintext = payload[AUTH_KEY_ID_BYTES + 16..].to_vec();
     let (aes_key, aes_iv) = legacy_keys(permanent_key, &msg_key);
     ige_decrypt(&aes_key, &aes_iv, &mut plaintext)?;
-    let digest = sha1(&plaintext);
-    if digest[4..20] != msg_key {
-        return Err(HandshakeError::InvalidResponse);
-    }
     let msg_id = i64::from_le_bytes(
         plaintext[16..24]
             .try_into()
@@ -798,6 +799,16 @@ pub fn decrypt_bind_message(
             .try_into()
             .map_err(|_| HandshakeError::InvalidResponse)?,
     );
+    let content_end = 32usize
+        .checked_add(length.max(0) as usize)
+        .ok_or(HandshakeError::InvalidResponse)?;
+    if content_end > plaintext.len() {
+        return Err(HandshakeError::InvalidResponse);
+    }
+    let digest = sha1(&plaintext[..content_end]);
+    if digest[4..20] != msg_key {
+        return Err(HandshakeError::InvalidResponse);
+    }
     let length = usize::try_from(length).map_err(|_| HandshakeError::InvalidResponse)?;
     let end = 32usize
         .checked_add(length)

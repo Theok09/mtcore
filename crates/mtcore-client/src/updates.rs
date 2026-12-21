@@ -10,6 +10,99 @@ pub const UPDATES_DIFFERENCE_EMPTY: u32 = 0x5d75_a6a5;
 pub const UPDATES_DIFFERENCE_SLICE: u32 = 0x4afe_8e5a;
 pub const UPDATES_DIFFERENCE_TOO_LONG: u32 = 0x4e72_b1ea;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observation {
+    Applied,
+    Duplicate,
+    Gap { expected: i32, received: i32 },
+}
+
+#[derive(Debug)]
+pub struct UpdateSynchronizer {
+    state: UpdateState,
+    needs_difference: bool,
+    applied: u64,
+    duplicates: u64,
+    gaps: u64,
+}
+
+impl UpdateSynchronizer {
+    pub fn new(state: UpdateState) -> Self {
+        Self {
+            state,
+            needs_difference: false,
+            applied: 0,
+            duplicates: 0,
+            gaps: 0,
+        }
+    }
+
+    pub fn state(&self) -> UpdateState {
+        self.state
+    }
+
+    pub fn observe(&mut self, pts: i32, pts_count: i32) -> Observation {
+        if pts <= self.state.pts {
+            self.duplicates = self.duplicates.saturating_add(1);
+            return Observation::Duplicate;
+        }
+        if pts_count <= 0 {
+            self.gaps = self.gaps.saturating_add(1);
+            self.needs_difference = true;
+            return Observation::Gap {
+                expected: self.state.pts + 1,
+                received: pts,
+            };
+        }
+        let expected = self.state.pts.saturating_add(pts_count);
+        if pts != expected {
+            self.gaps = self.gaps.saturating_add(1);
+            self.needs_difference = true;
+            return Observation::Gap {
+                expected,
+                received: pts,
+            };
+        }
+        self.state.pts = pts;
+        self.applied = self.applied.saturating_add(1);
+        Observation::Applied
+    }
+
+    pub fn apply_difference(&mut self, summary: &DifferenceSummary) -> bool {
+        if let Some(pts) = summary.too_long_pts {
+            self.needs_difference = true;
+            return pts > self.state.pts;
+        }
+        if summary.state.pts >= self.state.pts {
+            self.state = summary.state;
+            self.needs_difference = false;
+            return false;
+        }
+        self.needs_difference = true;
+        true
+    }
+
+    pub fn needs_difference(&self) -> bool {
+        self.needs_difference
+    }
+
+    pub fn mark_needs_difference(&mut self) {
+        self.needs_difference = true;
+    }
+
+    pub fn applied(&self) -> u64 {
+        self.applied
+    }
+
+    pub fn duplicates(&self) -> u64 {
+        self.duplicates
+    }
+
+    pub fn gaps(&self) -> u64 {
+        self.gaps
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UpdateState {
     pub pts: i32,
@@ -425,6 +518,63 @@ impl UpdateQueue {
 
     pub fn limit(&self) -> usize {
         self.limit
+    }
+}
+
+#[cfg(test)]
+mod synchronizer_tests {
+    use super::*;
+
+    fn state(pts: i32) -> UpdateState {
+        UpdateState {
+            pts,
+            qts: 2,
+            date: 1_783_000_000,
+            seq: 4,
+            unread_count: 0,
+        }
+    }
+
+    #[test]
+    fn applies_in_order_and_detects_duplicates() {
+        let mut sync = UpdateSynchronizer::new(state(10));
+        assert_eq!(sync.observe(11, 1), Observation::Applied);
+        assert_eq!(sync.state().pts, 11);
+        assert_eq!(sync.observe(11, 1), Observation::Duplicate);
+        assert_eq!(sync.observe(10, 1), Observation::Duplicate);
+        assert_eq!(sync.observe(13, 2), Observation::Applied);
+        assert_eq!(sync.state().pts, 13);
+        assert!(!sync.needs_difference());
+        assert_eq!(sync.applied(), 2);
+        assert_eq!(sync.duplicates(), 2);
+    }
+
+    #[test]
+    fn reports_gaps_and_recovers_from_a_difference() {
+        let mut sync = UpdateSynchronizer::new(state(10));
+        assert_eq!(
+            sync.observe(14, 1),
+            Observation::Gap {
+                expected: 11,
+                received: 14
+            }
+        );
+        assert!(sync.needs_difference());
+        assert_eq!(sync.gaps(), 1);
+        let summary = DifferenceSummary {
+            state: state(20),
+            ..DifferenceSummary::default()
+        };
+        assert!(!sync.apply_difference(&summary));
+        assert!(!sync.needs_difference());
+        assert_eq!(sync.state().pts, 20);
+        assert_eq!(sync.observe(21, 1), Observation::Applied);
+        let behind = DifferenceSummary {
+            state: state(5),
+            ..DifferenceSummary::default()
+        };
+        assert!(sync.apply_difference(&behind));
+        assert!(sync.needs_difference());
     }
 }
 

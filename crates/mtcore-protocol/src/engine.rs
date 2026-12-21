@@ -4,6 +4,7 @@ use crate::lifecycle::{
 };
 use crate::message::{Incoming, Message};
 use crate::session::{Session, SessionError, SessionState};
+use crate::tracking::{MessageLifecycle, MessageTracker};
 use crate::unencrypted::{UnencryptedError, UnencryptedMessage};
 use mtcore_crypto::{CryptoError, RandomSource, RsaPublicKey};
 use mtcore_types::{MemoryBudget, ResourceLimits};
@@ -80,6 +81,7 @@ pub struct Engine {
     test: bool,
     handshake: Option<Handshake>,
     session: Option<Session>,
+    tracker: MessageTracker,
     state: EngineState,
 }
 
@@ -99,6 +101,7 @@ impl Engine {
             test,
             handshake: None,
             session: None,
+            tracker: MessageTracker::default(),
             state: EngineState::Disconnected,
         }
     }
@@ -228,7 +231,31 @@ impl Engine {
         random: &mut dyn RandomSource,
     ) -> Result<(Vec<u8>, i64), EngineError> {
         let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
-        Ok(session.encode_single(body, content_related, unix_time, random)?)
+        session.rotate_salt(unix_time as i32);
+        let (payload, msg_id) = session.encode_single(body, content_related, unix_time, random)?;
+        self.tracker.track(msg_id);
+        Ok((payload, msg_id))
+    }
+
+    pub fn resend(
+        &mut self,
+        msg_id: i64,
+        random: &mut dyn RandomSource,
+    ) -> Result<Option<Vec<u8>>, EngineError> {
+        let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
+        Ok(session.resend(msg_id, random)?)
+    }
+
+    pub fn tracker(&self) -> &MessageTracker {
+        &self.tracker
+    }
+
+    pub fn message_state(&self, msg_id: i64) -> Option<MessageLifecycle> {
+        self.tracker.state(msg_id)
+    }
+
+    pub fn expire(&mut self, msg_id: i64) {
+        self.tracker.expire(msg_id);
     }
 
     pub fn encode_many(
@@ -237,13 +264,49 @@ impl Engine {
         unix_time: i64,
         random: &mut dyn RandomSource,
     ) -> Result<Vec<u8>, EngineError> {
+        Ok(self.encode_batch(messages, unix_time, random)?.0)
+    }
+
+    pub fn encode_batch(
+        &mut self,
+        messages: &[Message<'_>],
+        unix_time: i64,
+        random: &mut dyn RandomSource,
+    ) -> Result<(Vec<u8>, Vec<i64>), EngineError> {
         let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
-        Ok(session.encode(messages, unix_time, random)?)
+        session.rotate_salt(unix_time as i32);
+        let (payload, ids) = session.encode_with_ids(messages, unix_time, random)?;
+        for msg_id in &ids {
+            self.tracker.track(*msg_id);
+        }
+        Ok((payload, ids))
     }
 
     pub fn decode(&mut self, payload: &[u8]) -> Result<Vec<Incoming>, EngineError> {
         let session = self.session.as_mut().ok_or(EngineError::InvalidState)?;
-        Ok(session.decode(payload)?)
+        let incoming = session.decode(payload)?;
+        for message in &incoming {
+            match message {
+                Incoming::Acknowledged { message_ids } => {
+                    self.tracker.acknowledge(message_ids);
+                    for msg_id in message_ids {
+                        if let Some(session) = self.session.as_mut() {
+                            session.forget(*msg_id);
+                        }
+                    }
+                }
+                Incoming::RpcResult { request_id, .. } | Incoming::RpcError { request_id, .. } => {
+                    self.tracker.answer(*request_id)
+                }
+                Incoming::FutureSalts { salts, .. } => {
+                    if let Some(session) = self.session.as_mut() {
+                        session.set_future_salts(salts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(incoming)
     }
 
     pub fn set_salt(&mut self, salt: i64) -> Result<(), EngineError> {

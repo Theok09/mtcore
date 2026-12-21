@@ -31,6 +31,7 @@ pub enum ClientError {
     Crypto(CryptoError),
     Unencrypted(UnencryptedError),
     Engine(EngineError),
+    Bind(crate::binding::BindError),
     Update(UpdateError),
     Config(ConfigError),
     Rpc { code: i32, message: String },
@@ -52,6 +53,7 @@ impl std::fmt::Display for ClientError {
             Self::Crypto(error) => write!(formatter, "cryptographic failure: {error}"),
             Self::Unencrypted(error) => write!(formatter, "unencrypted message failure: {error}"),
             Self::Engine(error) => write!(formatter, "protocol engine failure: {error}"),
+            Self::Bind(error) => write!(formatter, "temporary key binding failure: {error}"),
             Self::Update(error) => write!(formatter, "update handling failure: {error}"),
             Self::Config(error) => write!(formatter, "config parsing failure: {error}"),
             Self::Rpc { code, message } => write!(formatter, "RPC error {code}: {message}"),
@@ -104,6 +106,12 @@ impl From<CryptoError> for ClientError {
 impl From<UnencryptedError> for ClientError {
     fn from(error: UnencryptedError) -> Self {
         Self::Unencrypted(error)
+    }
+}
+
+impl From<crate::binding::BindError> for ClientError {
+    fn from(error: crate::binding::BindError) -> Self {
+        Self::Bind(error)
     }
 }
 
@@ -318,6 +326,113 @@ impl MtProtoClient {
         summarize_difference(schema, &response).map_err(ClientError::Update)
     }
 
+    pub fn invoke_batch(
+        &mut self,
+        queries: &[&[u8]],
+        init: &InitConnection<'_>,
+    ) -> Result<Vec<Vec<u8>>, ClientError> {
+        if queries.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.closed {
+            return Err(ClientError::Closed);
+        }
+        let bodies = queries
+            .iter()
+            .map(|query| wrap_query(init, query))
+            .collect::<Result<Vec<_>, _>>()?;
+        let messages = bodies
+            .iter()
+            .map(|body| mtcore_protocol::Message::new(body, true))
+            .collect::<Vec<_>>();
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let (payload, ids) =
+                self.engine
+                    .encode_batch(&messages, self.now(), &mut self.random)?;
+            self.transport.send(&payload, &[], false)?;
+            let mut results: Vec<Option<Vec<u8>>> = vec![None; ids.len()];
+            let mut remaining = ids.len();
+            let timed_out = loop {
+                let incoming = match self.read_incoming() {
+                    Ok(items) => items,
+                    Err(ClientError::Timeout) => break true,
+                    Err(error) => return Err(error),
+                };
+                for item in incoming {
+                    match item {
+                        Incoming::RpcResult { request_id, body } => {
+                            if let Some(index) = ids.iter().position(|id| *id == request_id)
+                                && results[index].is_none()
+                            {
+                                results[index] = Some(body);
+                                remaining -= 1;
+                            }
+                        }
+                        Incoming::RpcError {
+                            request_id,
+                            code,
+                            message,
+                        } if ids.contains(&request_id) => {
+                            if let Some(dc) = migration_target(&message) {
+                                return Err(ClientError::Migration { dc });
+                            }
+                            return Err(ClientError::Rpc { code, message });
+                        }
+                        other => self.consume(other)?,
+                    }
+                }
+                if remaining == 0 {
+                    return results
+                        .into_iter()
+                        .map(|value| value.ok_or(ClientError::Closed))
+                        .collect();
+                }
+            };
+            if timed_out {
+                for msg_id in &ids {
+                    self.engine.expire(*msg_id);
+                }
+                if attempt >= self.max_attempts {
+                    return Err(ClientError::RetriesExhausted);
+                }
+            }
+        }
+    }
+
+    pub fn bind_temporary_key(
+        &mut self,
+        permanent_key: &AuthKey,
+        expires_in: i32,
+        init: &InitConnection<'_>,
+    ) -> Result<(), ClientError> {
+        let auth_key = self.engine.auth_key().ok_or(ClientError::Closed)?.clone();
+        let session_id = self
+            .engine
+            .session()
+            .map(|session| session.session_id())
+            .ok_or(ClientError::Closed)?;
+        let expires_at = self.now() as i32 + expires_in;
+        let request = crate::binding::build_bind_request(
+            &auth_key,
+            permanent_key,
+            session_id,
+            expires_at,
+            self.now() << 32 | 1,
+            &mut self.random,
+        )
+        .map_err(ClientError::Bind)?;
+        let query = crate::binding::wrap_bind_query(init, &request).map_err(ClientError::Bind)?;
+        let response = self.invoke_api(&query, init)?;
+        if response.len() != 4
+            || u32::from_le_bytes(response[..4].try_into().unwrap_or_default()) != 0x9972_75b5
+        {
+            return Err(ClientError::Unsupported);
+        }
+        Ok(())
+    }
+
     pub fn get_config(&mut self, init: &InitConnection<'_>) -> Result<Config, ClientError> {
         let response = self.invoke_api(&GET_CONFIG.to_le_bytes(), init)?;
         parse_config(&response).map_err(ClientError::Config)
@@ -414,22 +529,43 @@ impl MtProtoClient {
         let mut scheduler = RetryScheduler::new(self.max_attempts);
         let mut flood = FloodWait::default();
         let mut pause = None;
+        let mut request_id = 0i64;
+        let mut reuse_id = false;
         loop {
             scheduler.begin_attempt();
             if let Some(duration) = pause.take() {
                 std::thread::sleep(duration);
             }
-            let shifted = self.now_with_shift(scheduler.clock_shift());
-            let (payload, request_id) =
-                self.engine
-                    .encode(body, content_related, shifted, &mut self.random)?;
+            let payload = if reuse_id {
+                match self.engine.resend(request_id, &mut self.random)? {
+                    Some(payload) => payload,
+                    None => {
+                        let shifted = self.now_with_shift(scheduler.clock_shift());
+                        let (payload, id) =
+                            self.engine
+                                .encode(body, content_related, shifted, &mut self.random)?;
+                        request_id = id;
+                        payload
+                    }
+                }
+            } else {
+                let shifted = self.now_with_shift(scheduler.clock_shift());
+                let (payload, id) =
+                    self.engine
+                        .encode(body, content_related, shifted, &mut self.random)?;
+                request_id = id;
+                payload
+            };
+            reuse_id = false;
             self.transport.send(&payload, &[], false)?;
             let mut resend = false;
             loop {
                 let incoming = match self.read_incoming() {
                     Ok(items) => items,
                     Err(ClientError::Timeout) => {
+                        self.engine.expire(request_id);
                         resend = true;
+                        reuse_id = true;
                         break;
                     }
                     Err(error) => return Err(error),
@@ -457,6 +593,7 @@ impl MtProtoClient {
                                 scheduler.exempt();
                                 pause = flood.duration();
                                 resend = true;
+                                reuse_id = true;
                                 break;
                             }
                             return Err(ClientError::Rpc { code, message });
@@ -466,6 +603,7 @@ impl MtProtoClient {
                             error_code,
                         } if bad_message_id == request_id => {
                             scheduler.on_bad_message(error_code);
+                            self.engine.expire(request_id);
                             resend = true;
                         }
                         Incoming::BadServerSalt {
@@ -475,6 +613,7 @@ impl MtProtoClient {
                         } if bad_message_id == request_id => {
                             self.engine.set_salt(new_salt)?;
                             resend = true;
+                            reuse_id = true;
                         }
                         Incoming::Pong { ping_id, .. } => {
                             return Ok(ping_id.to_le_bytes().to_vec());

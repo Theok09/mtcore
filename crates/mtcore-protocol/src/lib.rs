@@ -14,6 +14,7 @@ mod salt;
 mod sequence;
 mod service_messages;
 mod session;
+mod tracking;
 mod unencrypted;
 
 pub use ack::AckQueue;
@@ -34,6 +35,7 @@ pub use service_messages::{
     UPDATE_SHORT, UPDATES, UPDATES_COMBINED, UPDATES_TOO_LONG, VECTOR, classify,
 };
 pub use session::{Session, SessionError, SessionState};
+pub use tracking::{MessageLifecycle, MessageTracker};
 pub use unencrypted::{UnencryptedError, UnencryptedMessage};
 
 pub const AUTH_KEY_BYTES: usize = 256;
