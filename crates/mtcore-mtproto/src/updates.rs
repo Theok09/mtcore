@@ -1,4 +1,5 @@
 use crate::tl::UPDATES_TOO_LONG;
+use mtcore_schema::{Schema, SchemaError, Value};
 use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
 
 pub const GET_STATE: u32 = 0xedd4_882a;
@@ -23,6 +24,7 @@ pub enum UpdateError {
     Truncated,
     Decoding(DecodeError),
     Encoding(EncodeError),
+    Schema(SchemaError),
 }
 
 impl std::fmt::Display for UpdateError {
@@ -32,6 +34,7 @@ impl std::fmt::Display for UpdateError {
             Self::Truncated => formatter.write_str("truncated update payload"),
             Self::Decoding(error) => write!(formatter, "TL decoding failure: {error:?}"),
             Self::Encoding(error) => write!(formatter, "TL encoding failure: {error:?}"),
+            Self::Schema(error) => write!(formatter, "schema decoding failure: {error}"),
         }
     }
 }
@@ -48,6 +51,105 @@ impl From<EncodeError> for UpdateError {
     fn from(error: EncodeError) -> Self {
         Self::Encoding(error)
     }
+}
+
+impl From<SchemaError> for UpdateError {
+    fn from(error: SchemaError) -> Self {
+        Self::Schema(error)
+    }
+}
+
+const DIFFERENCE: &str = "updates.difference";
+const DIFFERENCE_SLICE: &str = "updates.differenceSlice";
+const DIFFERENCE_TOO_LONG: &str = "updates.differenceTooLong";
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DifferenceSummary {
+    pub state: UpdateState,
+    pub new_message_count: usize,
+    pub encrypted_message_count: usize,
+    pub update_pts: Vec<i32>,
+    pub update_kinds: Vec<String>,
+    pub too_long_pts: Option<i32>,
+}
+
+impl DifferenceSummary {
+    pub fn is_empty(&self) -> bool {
+        self.new_message_count == 0
+            && self.encrypted_message_count == 0
+            && self.update_pts.is_empty()
+            && self.update_kinds.is_empty()
+    }
+}
+
+pub fn summarize_difference(
+    schema: &Schema,
+    body: &[u8],
+) -> Result<DifferenceSummary, UpdateError> {
+    let value = schema.decode(body)?;
+    let name = value
+        .object_name()
+        .ok_or(UpdateError::UnexpectedConstructor)?;
+    if name == DIFFERENCE_TOO_LONG {
+        let pts = value
+            .field("pts")
+            .and_then(Value::as_int)
+            .ok_or(UpdateError::UnexpectedConstructor)?;
+        return Ok(DifferenceSummary {
+            state: UpdateState {
+                pts,
+                ..UpdateState::default()
+            },
+            too_long_pts: Some(pts),
+            ..DifferenceSummary::default()
+        });
+    }
+    if name != DIFFERENCE && name != DIFFERENCE_SLICE {
+        return Err(UpdateError::UnexpectedConstructor);
+    }
+    let state_value = value
+        .field("state")
+        .or_else(|| value.field("intermediate_state"))
+        .ok_or(UpdateError::UnexpectedConstructor)?;
+    let state = state_from_value(state_value).ok_or(UpdateError::UnexpectedConstructor)?;
+    let mut summary = DifferenceSummary {
+        state,
+        ..DifferenceSummary::default()
+    };
+    if let Some(messages) = value.field("new_messages").and_then(Value::as_vector) {
+        summary.new_message_count = messages.len();
+    }
+    if let Some(messages) = value
+        .field("new_encrypted_messages")
+        .and_then(Value::as_vector)
+    {
+        summary.encrypted_message_count = messages.len();
+    }
+    if let Some(updates) = value.field("other_updates").and_then(Value::as_vector) {
+        for update in updates {
+            if let Some(pts) = update.field("pts").and_then(Value::as_int) {
+                summary.update_pts.push(pts);
+            }
+            if let Some(kind) = update.object_name() {
+                summary.update_kinds.push(kind.to_string());
+            }
+        }
+    }
+    Ok(summary)
+}
+
+pub fn state_from_value(value: &Value) -> Option<UpdateState> {
+    let name = value.object_name()?;
+    if name != "updates.state" {
+        return None;
+    }
+    Some(UpdateState {
+        pts: value.field("pts")?.as_int()?,
+        qts: value.field("qts")?.as_int()?,
+        date: value.field("date")?.as_int()?,
+        seq: value.field("seq")?.as_int()?,
+        unread_count: value.field("unread_count")?.as_int()?,
+    })
 }
 
 pub fn get_state_request() -> Vec<u8> {
@@ -156,6 +258,107 @@ mod tests {
             parse_state(&[0u8; 8]),
             Err(UpdateError::UnexpectedConstructor)
         );
+    }
+
+    fn vector(count: u32, payload: &[u8]) -> Vec<u8> {
+        let mut output = Vec::new();
+        output.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
+        output.extend_from_slice(&count.to_le_bytes());
+        output.extend_from_slice(payload);
+        output
+    }
+
+    fn state_bytes(pts: i32) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&UPDATES_STATE.to_le_bytes());
+        for value in [pts, 2, 1_783_000_000, 9, 4] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        body
+    }
+
+    fn message_empty() -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x90a6_ca84u32.to_le_bytes());
+        body.extend_from_slice(&0i32.to_le_bytes());
+        body.extend_from_slice(&21i32.to_le_bytes());
+        body
+    }
+
+    fn delete_messages(pts: i32) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0xa20d_b0e5u32.to_le_bytes());
+        body.extend_from_slice(&vector(1, &77i32.to_le_bytes()));
+        body.extend_from_slice(&pts.to_le_bytes());
+        body.extend_from_slice(&1i32.to_le_bytes());
+        body
+    }
+
+    fn difference(pts: i32, intermediate: bool) -> Vec<u8> {
+        let mut body = Vec::new();
+        let constructor = if intermediate {
+            0xa8fb_1981u32
+        } else {
+            0x00f4_9ca0u32
+        };
+        body.extend_from_slice(&constructor.to_le_bytes());
+        body.extend_from_slice(&vector(1, &message_empty()));
+        body.extend_from_slice(&vector(0, &[]));
+        body.extend_from_slice(&vector(
+            2,
+            &[delete_messages(pts - 1), delete_messages(pts)].concat(),
+        ));
+        body.extend_from_slice(&vector(0, &[]));
+        body.extend_from_slice(&vector(0, &[]));
+        body.extend_from_slice(&state_bytes(pts));
+        body
+    }
+
+    #[test]
+    fn summarizes_differences_with_schema() {
+        let schema = Schema::embedded().expect("schema");
+        let summary = summarize_difference(schema, &difference(120, false)).expect("summary");
+        assert_eq!(summary.state.pts, 120);
+        assert_eq!(summary.state.seq, 9);
+        assert_eq!(summary.state.unread_count, 4);
+        assert_eq!(summary.new_message_count, 1);
+        assert_eq!(summary.encrypted_message_count, 0);
+        assert_eq!(summary.update_pts, vec![119, 120]);
+        assert_eq!(
+            summary.update_kinds,
+            vec![
+                "updateDeleteMessages".to_string(),
+                "updateDeleteMessages".to_string()
+            ]
+        );
+        assert!(!summary.is_empty());
+        let slice = summarize_difference(schema, &difference(60, true)).expect("slice");
+        assert_eq!(slice.state.pts, 60);
+    }
+
+    #[test]
+    fn reports_too_long_differences() {
+        let schema = Schema::embedded().expect("schema");
+        let mut body = 0x4afe_8f6du32.to_le_bytes().to_vec();
+        body.extend_from_slice(&900i32.to_le_bytes());
+        let summary = summarize_difference(schema, &body).expect("too long");
+        assert_eq!(summary.too_long_pts, Some(900));
+        assert_eq!(summary.state.pts, 900);
+        assert!(summary.is_empty());
+    }
+
+    #[test]
+    fn rejects_unrelated_bodies() {
+        let schema = Schema::embedded().expect("schema");
+        assert_eq!(
+            summarize_difference(schema, &state_bytes(5)),
+            Err(UpdateError::UnexpectedConstructor)
+        );
+        assert!(matches!(
+            summarize_difference(schema, &[0u8; 4]),
+            Err(UpdateError::Schema(_))
+        ));
+        assert!(state_from_value(&Value::Int(1)).is_none());
     }
 
     #[test]

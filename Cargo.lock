@@ -178,6 +178,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "mtcore-crypto",
+ "mtcore-schema",
  "mtcore-tl",
  "mtcore-types",
 ]
@@ -191,12 +192,20 @@ dependencies = [
  "mtcore-crypto",
  "mtcore-framing",
  "mtcore-mtproto",
+ "mtcore-schema",
  "mtcore-tl",
  "mtcore-types",
 ]
 
 [[package]]
 name = "mtcore-protocol"
+version = "0.1.0"
+dependencies = [
+ "mtcore-types",
+]
+
+[[package]]
+name = "mtcore-schema"
 version = "0.1.0"
 dependencies = [
  "mtcore-types",

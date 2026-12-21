@@ -10,6 +10,7 @@ mtcore-buffer = { version = "0.1.0", path = "../mtcore-buffer" }
 mtcore-framing = { version = "0.1.0", path = "../mtcore-framing" }
 mtcore-crypto = { version = "0.1.0", path = "../mtcore-crypto" }
 mtcore-mtproto = { version = "0.1.0", path = "../mtcore-mtproto" }
+mtcore-schema = { version = "0.1.0", path = "../mtcore-schema" }
 mtcore-tl = { version = "0.1.0", path = "../mtcore-tl" }
 mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
 

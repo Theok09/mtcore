@@ -14,6 +14,7 @@ mtcore-tl = { path = "../crates/mtcore-tl" }
 mtcore-framing = { path = "../crates/mtcore-framing" }
 mtcore-protocol = { path = "../crates/mtcore-protocol" }
 mtcore-mtproto = { path = "../crates/mtcore-mtproto" }
+mtcore-schema = { path = "../crates/mtcore-schema" }
 mtcore-crypto = { path = "../crates/mtcore-crypto" }
 mtcore-types = { path = "../crates/mtcore-types" }
 

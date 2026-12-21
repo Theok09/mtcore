@@ -10,13 +10,16 @@ This workspace separates binary TL, transport framing, resource-limited bufferin
 - `mtcore-framing` depends on `mtcore-types` for optional shared budgeting and uses `mtcore-buffer` in streaming tests.
 - `mtcore-protocol` depends on `mtcore-types`.
 - `mtcore-crypto` depends on `aes`, `sha1`, `sha2`, `num-bigint`, `num-traits` and `getrandom`; it is the only crate that performs cryptography and the only core crate with external runtime dependencies.
-- `mtcore-mtproto` depends on `mtcore-crypto`, `mtcore-tl` and `mtcore-types`; it holds the handshake and encrypted session and performs no I/O.
-- `mtcore-network` adds `mtcore-mtproto` and owns sockets, the system clock and blocking reads.
+- `mtcore-schema` depends on `mtcore-types`; it parses the vendored TL schema and decodes TL bytes into a typed tree, with no I/O and no cryptography.
+- `mtcore-mtproto` depends on `mtcore-crypto`, `mtcore-schema`, `mtcore-tl` and `mtcore-types`; it holds the handshake and encrypted session and performs no I/O.
+- `mtcore-network` adds `mtcore-mtproto`, `mtcore-schema` and owns sockets, the system clock and blocking reads.
 - `mtcore-sim` depends on `mtcore-types`, `mtcore-protocol`, `mtcore-framing`, and `mtcore-buffer`. Core crates never depend on the simulator or the network adapter.
 
 ## TL codec
 
-`TlReader` borrows its input. `read_bytes` and `read_str` return slices tied to the input lifetime; no owned decode path or recursive schema decoder exists in this phase. `ResourceLimits::max_decode_depth` is currently reserved and unused because no recursive decoder exists; it must not be treated as an enforced protection until a recursive decoder is added.
+`TlReader` borrows its input. `read_bytes` and `read_str` return slices tied to the input lifetime, and `read_raw` copies an unparsed body verbatim so a schema-driven decoder can work on it. `TlReader` itself carries no schema.
+
+Recursive decoding lives in `mtcore-schema`, which owns the vendored schema, resolves constructor ids and field types, and returns a typed `Value` tree. Decoding is bounded by `mtcore_schema::DecodeLimits`; `DecodeLimits::from_resource_limits` maps `ResourceLimits::max_decode_depth`, `max_vector_items` and `max_frame_bytes` onto the depth, item and value-size caps, so those resource limits are enforced wherever a caller decodes through the registry.
 
 Reader contract:
 

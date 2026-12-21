@@ -1,17 +1,21 @@
+use crate::config::{Config, ConfigError, parse_config};
 use crate::{NetworkError, TcpTransport};
 use mtcore_crypto::{CryptoError, RandomSource, RsaPublicKey, SystemRandom};
 use mtcore_framing::{Item, Transport};
 use mtcore_mtproto::{
-    AuthKey, Handshake, HandshakeError, HandshakeMode, Incoming, Outcome, Session, SessionError,
-    SessionState, UnencryptedError, UnencryptedMessage, UpdateState, check_password_request,
-    get_difference_request, get_state_request, parse_state, send_code_request, sign_in_request,
+    AuthKey, DifferenceSummary, Handshake, HandshakeError, HandshakeMode, Incoming, Outcome,
+    Session, SessionError, SessionState, UnencryptedError, UnencryptedMessage, UpdateError,
+    UpdateState, check_password_request, get_difference_request, get_state_request, parse_state,
+    send_code_request, sign_in_request, summarize_difference,
 };
+use mtcore_schema::Schema;
 use mtcore_types::{MemoryBudget, ResourceLimits};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PING: u32 = 0x7abe_77ec;
+const GET_CONFIG: u32 = 0xc4f9_186b;
 const INVOKE_WITH_LAYER: u32 = 0xda9b_0d0d;
 const INIT_CONNECTION: u32 = 0xc1cd_5ea9;
 const PONG: u32 = 0x3477_73c5;
@@ -24,6 +28,8 @@ pub enum ClientError {
     Session(SessionError),
     Crypto(CryptoError),
     Unencrypted(UnencryptedError),
+    Update(UpdateError),
+    Config(ConfigError),
     Rpc { code: i32, message: String },
     Timeout,
     BadMessage { message_id: i64, code: i32 },
@@ -41,6 +47,8 @@ impl std::fmt::Display for ClientError {
             Self::Session(error) => write!(formatter, "session failure: {error}"),
             Self::Crypto(error) => write!(formatter, "cryptographic failure: {error}"),
             Self::Unencrypted(error) => write!(formatter, "unencrypted message failure: {error}"),
+            Self::Update(error) => write!(formatter, "update handling failure: {error}"),
+            Self::Config(error) => write!(formatter, "config parsing failure: {error}"),
             Self::Rpc { code, message } => write!(formatter, "RPC error {code}: {message}"),
             Self::Timeout => formatter.write_str("timed out waiting for a response"),
             Self::Migration { dc } => {
@@ -316,6 +324,20 @@ impl MtProtoClient {
     pub fn request_difference(&mut self, state: &UpdateState) -> Result<Vec<u8>, ClientError> {
         let request = get_difference_request(state).map_err(|_| ClientError::Unsupported)?;
         self.invoke(&request)
+    }
+
+    pub fn request_difference_summary(
+        &mut self,
+        state: &UpdateState,
+    ) -> Result<DifferenceSummary, ClientError> {
+        let response = self.request_difference(state)?;
+        let schema = Schema::embedded().map_err(|error| ClientError::Update(error.into()))?;
+        summarize_difference(schema, &response).map_err(ClientError::Update)
+    }
+
+    pub fn get_config(&mut self, init: &InitConnection<'_>) -> Result<Config, ClientError> {
+        let response = self.invoke_api(&GET_CONFIG.to_le_bytes(), init)?;
+        parse_config(&response).map_err(ClientError::Config)
     }
 
     pub fn send_code(

@@ -42,7 +42,9 @@ UI, SDK generation for the full TL schema, secret chats and end-to-end encryptio
 
 Implemented and locally verified: temporary-key handshake (also verified live against test DC 2), `gzip_packed`, resend after `bad_msg_notification` and timeouts, update-state and difference builders with state parsing, migration error typing, encrypted session persistence with resume, login TL builders and the SRP client proof, and TL parsing for `auth.sentCode` and `account.password`.
 
-Implemented but not verified: `auth.bindTempAuthKey` (needs an authorized account), the complete login flow and 2FA against a live server (no registered `api_id`/`api_hash`), DC option parsing (not implemented; callers supply addresses), and per-update `pts` application (needs a schema-aware decoder).
+Implemented but not verified: `auth.bindTempAuthKey` (needs an authorized account), the complete login flow and 2FA against a live server (no registered `api_id`/`api_hash`), `help.getConfig` and the typed `Config`/`DcOption` decoding (exercised against schema-built bodies, never a live answer), and the obfuscated transport (every live handshake attempt timed out).
+
+Implemented and verified: the schema-aware decoder in `mtcore-schema`, difference summarising with per-update `pts` extraction, and DC selection over decoded `config.dc_options`.
 
 Attempted and failed: completing a handshake through the obfuscated transport against test DC 2. The wire convention is implemented from the published description and covered by local stream tests only; treat it as provisional.
 

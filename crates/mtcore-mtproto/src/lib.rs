@@ -26,9 +26,9 @@ pub use tl::{
 };
 pub use unencrypted::{UnencryptedError, UnencryptedMessage};
 pub use updates::{
-    UpdateError, UpdateState, difference_constructor, difference_is_empty, difference_is_slice,
-    difference_is_too_long, get_difference_request, get_state_request, is_updates_too_long,
-    parse_state,
+    DifferenceSummary, UpdateError, UpdateState, difference_constructor, difference_is_empty,
+    difference_is_slice, difference_is_too_long, get_difference_request, get_state_request,
+    is_updates_too_long, parse_state, state_from_value, summarize_difference,
 };
 
 pub const AUTH_KEY_BYTES: usize = 256;

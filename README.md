@@ -1,12 +1,13 @@
 # mtcore
 
-An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake (permanent and temporary keys), encrypted sessions with service messages, RPC correlation, `gzip_packed`, resend on rejected messages, update-state plumbing, encrypted session persistence, TL builders for user login with two-factor SRP, and a provisional obfuscated transport, all driven over a native TCP adapter. A complete Telegram client, multi-DC config parsing and a schema-aware update decoder are not implemented. APIs and defaults are provisional.
+An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake (permanent and temporary keys), encrypted sessions with service messages, RPC correlation, `gzip_packed`, resend on rejected messages, update-state plumbing, encrypted session persistence, TL builders for user login with two-factor SRP, and a provisional obfuscated transport, all driven over a native TCP adapter. A schema-aware decoder covers the API layer for data-center configuration and update differences; a complete Telegram client, live login and multi-DC reconnection are still not implemented. APIs and defaults are provisional.
 
 ## Workspace
 
 - `mtcore-types`: shared `ResourceLimits` defaults and fields.
 - `mtcore-buffer`: a logically bounded byte buffer with optional shared logical-byte budget, head-offset consumption and occasional compaction.
-- `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. No schema or recursive object decoder is implemented.
+- `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. It carries no schema; recursive decoding lives in `mtcore-schema`.
+- `mtcore-schema`: a dependency-free JSON parser for the vendored TL schema, a constructor registry, and a bounded decoder that turns TL bytes into a typed value tree.
 - `mtcore-framing`: abridged, intermediate, padded intermediate, and full transport framing, quick-ack recognition, transport errors, and CRC32.
 - `mtcore-protocol`: a deterministic, synchronous connection lifecycle event/action kernel with atomic transitions.
 - `mtcore-crypto`: SHA-1/256/512, HMAC, PBKDF2-HMAC-SHA512, AES-256-IGE and CTR, Telegram `RSA_PAD` public-key encryption, modular exponentiation, primality, 64-bit semiprime factorization and the SRP client proof.
