@@ -28,6 +28,25 @@ Framing inputs: 1024-byte payloads framed with the selected transport; full tran
 | 64 x 4 KiB frame decode, pool of 4 | 1740 us | 5 |
 | 64 x 128 B frame decode, serial | 430 us | 5 |
 | 64 x 128 B frame decode, pool of 4 | 366 us | 5 |
+
+Pooled decoding of 64 frames of 4 KiB, two runs of eight batches each, on a
+10-core machine (the adaptive plan never asks for more workers than the machine
+has cores, so the 16 and 32 worker rows also run on 10):
+
+| workers | throughput | p50 |
+| ---: | ---: | ---: |
+| 1 | 940-980 MB/s | 266-276 us |
+| 2 | 1096-1548 MB/s | 166-185 us |
+| 4 | 2201-2542 MB/s | 100-125 us |
+| 8 | 2759-2881 MB/s | 91-95 us |
+| 16 | 2829-2839 MB/s | 92-95 us |
+| 32 | 2756-2856 MB/s | 93-96 us |
+
+Throughput saturates at the core count: the same 8 workers that reach 2.8 GB/s
+leave 16 and 32 with nothing to add, and the p50 stops moving at 92 microseconds.
+A batch of 64 frames of 128 bytes stays on one worker by the dispatch policy and
+decodes at 2795-2811 frames/ms (p50 22.7 us), where splitting it over four
+threads costs 2.2-3.3x.
 | `tl_read_bytes_253` | 4.48 | 2,000,000 |
 | `tl_read_bytes_4096` | 4.88 | 500,000 |
 | `tl_write_bytes_253` | 29.82 | 500,000 |

@@ -484,8 +484,8 @@ fn main() {
         std::hint::black_box(items.len());
     }
 
-    {
-        let mut pool = WorkerPool::new(4);
+    for workers in [1usize, 2, 4, 8, 16, 32] {
+        let mut pool = WorkerPool::new(workers);
         let mut samples = Vec::with_capacity(8);
         let mut recycled = Vec::new();
         for _ in 0..8 {
@@ -503,11 +503,12 @@ fn main() {
         let total: f64 = samples.iter().map(|sample| sample.as_secs_f64()).sum();
         println!(
             "{:<30} {:>10.1} MB/s p50 {:>7.1} us",
-            "frames pooled 4 workers",
+            format!("frames pooled {workers} workers"),
             (parallel_frames.len() as f64 * 4096.0) / (total / samples.len() as f64) / 1e6,
             samples[samples.len() / 2].as_secs_f64() * 1e6
         );
         std::hint::black_box(recycled);
+        pool.shutdown();
     }
 
     let small_frames: Vec<Vec<u8>> = (0..64)

@@ -38,6 +38,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(181);
     let test = std::env::var("MTCORE_PRODUCTION").is_err();
+    let transport = match std::env::var("MTCORE_TRANSPORT").as_deref() {
+        Ok("abridged") => Transport::Abridged,
+        Ok("full") => Transport::Full,
+        _ => Transport::Intermediate,
+    };
     let target = if test {
         SocketAddr::from((Ipv4Addr::new(149, 154, 167, 40), 443))
     } else {
@@ -48,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         address: target,
         dc: 2,
         test,
-        transport: Transport::Intermediate,
+        transport,
         limits: ResourceLimits::default(),
         budget: MemoryBudget::new(8 * 1024 * 1024),
         timeout: Duration::from_secs(10),
