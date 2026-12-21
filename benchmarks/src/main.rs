@@ -174,17 +174,32 @@ fn main() {
     for _ in 0..iterations {
         padding_stream.fill(&mut padding_block).expect("random");
     }
-    report("chacha20 64B", iterations, start.elapsed());
+    report("padding keystream 64B", iterations, start.elapsed());
+    let mut padding_stream = SeededRandom::from_seed([22u8; 32]);
     let start = Instant::now();
     for _ in 0..iterations {
-        let mut stream = SeededRandom::from_seed([22u8; 32]);
         let mut choice = [0u8; 1];
-        stream.fill(&mut choice).expect("random");
+        padding_stream.fill(&mut choice).expect("random");
         let mut padding = [0u8; 48];
-        stream.fill(&mut padding).expect("random");
+        padding_stream.fill(&mut padding).expect("random");
         std::hint::black_box((choice, padding));
     }
     report("padding stream 49B", iterations, start.elapsed());
+    let auth_bytes = [3u8; 256];
+    let msg_key = [9u8; 16];
+    let auth_key_ref = mtcore_protocol::AuthKey::new(auth_bytes);
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let (derived, _iv) = mtcore_protocol::session_message_keys(&auth_key_ref, &msg_key, 0);
+        std::hint::black_box(derived);
+    }
+    report("session message keys", iterations, start.elapsed());
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let frame: Vec<u8> = Vec::with_capacity(240);
+        std::hint::black_box(frame);
+    }
+    report("frame allocation 240B", iterations, start.elapsed());
 
     let start = Instant::now();
     let mut total = 0usize;

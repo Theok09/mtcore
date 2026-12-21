@@ -37,12 +37,18 @@ impl AesCtr {
     }
 
     pub fn apply(&mut self, data: &mut [u8]) {
-        for byte in data.iter_mut() {
+        let mut offset = 0;
+        while offset < data.len() {
             if self.position == 16 {
                 self.refill();
             }
-            *byte ^= self.keystream[self.position];
-            self.position += 1;
+            let take = (16 - self.position).min(data.len() - offset);
+            let keystream = &self.keystream[self.position..self.position + take];
+            for (byte, mask) in data[offset..offset + take].iter_mut().zip(keystream) {
+                *byte ^= *mask;
+            }
+            self.position += take;
+            offset += take;
         }
     }
 }

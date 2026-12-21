@@ -66,7 +66,7 @@ The live row also produced a defect worth naming: `wrap_query` wrote `initConnec
 | Session throughput | MB/s | `mtcore-benchmarks` (`session seal 4KiB`, `session open 4KiB`)
 | Allocation | allocs/op and bytes/op | `mtcore-benchmarks` (`session seal allocations`, `session open allocations`, `schema decode allocations`) |
 | Idle CPU | CPU % | `mtcore-benchmarks` (`idle CPU`, `busy CPU`)
-| Padding stream | us/block | `mtcore-benchmarks` (`chacha20 64B`, `padding stream 49B`) |
+| Padding stream | us/block | `mtcore-benchmarks` (`padding keystream 64B`, `padding stream 49B`) |
 
 ## When this gate is closed
 

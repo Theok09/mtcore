@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod base64;
-mod chacha;
 mod ctr;
 mod hash;
 mod hmac;
@@ -10,8 +9,8 @@ mod key;
 mod numbers;
 mod random;
 mod srp;
+mod stream;
 
-pub use chacha::SeededRandom;
 pub use ctr::AesCtr;
 pub use hash::{sha1, sha256, sha256_pair, sha512};
 pub use hmac::{hmac_sha256, hmac_sha512, pbkdf2_sha512};
@@ -23,6 +22,7 @@ pub use srp::{
     SRP_MODULUS_BYTES, SrpParameters, SrpProof, fixed, generator_padded, multiplier, password_hash,
     srp_client,
 };
+pub use stream::SeededRandom;
 
 pub const AES_BLOCK_BYTES: usize = 16;
 pub const AES_IGE_KEY_BYTES: usize = 32;
