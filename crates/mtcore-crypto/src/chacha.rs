@@ -12,48 +12,83 @@ pub struct SeededRandom {
     offset: usize,
 }
 
-fn quarter_round(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
-    state[a] = state[a].wrapping_add(state[b]);
-    state[d] = (state[d] ^ state[a]).rotate_left(16);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_left(12);
-    state[a] = state[a].wrapping_add(state[b]);
-    state[d] = (state[d] ^ state[a]).rotate_left(8);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_left(7);
+macro_rules! quarter {
+    ($a:ident, $b:ident, $c:ident, $d:ident) => {
+        $a = $a.wrapping_add($b);
+        $d = ($d ^ $a).rotate_left(16);
+        $c = $c.wrapping_add($d);
+        $b = ($b ^ $c).rotate_left(12);
+        $a = $a.wrapping_add($b);
+        $d = ($d ^ $a).rotate_left(8);
+        $c = $c.wrapping_add($d);
+        $b = ($b ^ $c).rotate_left(7);
+    };
 }
 
 fn block(key: &[u8; KEY_BYTES], counter: u32, nonce: [u8; 12]) -> [u8; BLOCK_BYTES] {
-    let mut state = [0u32; 16];
-    state[0] = 0x6170_7865;
-    state[1] = 0x3320_646e;
-    state[2] = 0x7962_2d32;
-    state[3] = 0x6b20_6574;
+    let mut initial = [0u32; 16];
+    initial[0] = 0x6170_7865;
+    initial[1] = 0x3320_646e;
+    initial[2] = 0x7962_2d32;
+    initial[3] = 0x6b20_6574;
     for index in 0..8 {
         let start = index * 4;
-        state[index + 4] = u32::from_le_bytes(key[start..start + 4].try_into().unwrap_or_default());
+        initial[index + 4] =
+            u32::from_le_bytes(key[start..start + 4].try_into().unwrap_or_default());
     }
-    state[12] = counter;
+    initial[12] = counter;
     for index in 0..3 {
         let start = index * 4;
-        state[13 + index] =
+        initial[13 + index] =
             u32::from_le_bytes(nonce[start..start + 4].try_into().unwrap_or_default());
     }
-    let mut working = state;
+    let mut x0 = initial[0];
+    let mut x1 = initial[1];
+    let mut x2 = initial[2];
+    let mut x3 = initial[3];
+    let mut x4 = initial[4];
+    let mut x5 = initial[5];
+    let mut x6 = initial[6];
+    let mut x7 = initial[7];
+    let mut x8 = initial[8];
+    let mut x9 = initial[9];
+    let mut x10 = initial[10];
+    let mut x11 = initial[11];
+    let mut x12 = initial[12];
+    let mut x13 = initial[13];
+    let mut x14 = initial[14];
+    let mut x15 = initial[15];
     for _ in 0..10 {
-        quarter_round(&mut working, 0, 4, 8, 12);
-        quarter_round(&mut working, 1, 5, 9, 13);
-        quarter_round(&mut working, 2, 6, 10, 14);
-        quarter_round(&mut working, 3, 7, 11, 15);
-        quarter_round(&mut working, 0, 5, 10, 15);
-        quarter_round(&mut working, 1, 6, 11, 12);
-        quarter_round(&mut working, 2, 7, 8, 13);
-        quarter_round(&mut working, 3, 4, 9, 14);
+        quarter!(x0, x4, x8, x12);
+        quarter!(x1, x5, x9, x13);
+        quarter!(x2, x6, x10, x14);
+        quarter!(x3, x7, x11, x15);
+        quarter!(x0, x5, x10, x15);
+        quarter!(x1, x6, x11, x12);
+        quarter!(x2, x7, x8, x13);
+        quarter!(x3, x4, x9, x14);
     }
+    let words = [
+        x0.wrapping_add(initial[0]),
+        x1.wrapping_add(initial[1]),
+        x2.wrapping_add(initial[2]),
+        x3.wrapping_add(initial[3]),
+        x4.wrapping_add(initial[4]),
+        x5.wrapping_add(initial[5]),
+        x6.wrapping_add(initial[6]),
+        x7.wrapping_add(initial[7]),
+        x8.wrapping_add(initial[8]),
+        x9.wrapping_add(initial[9]),
+        x10.wrapping_add(initial[10]),
+        x11.wrapping_add(initial[11]),
+        x12.wrapping_add(initial[12]),
+        x13.wrapping_add(initial[13]),
+        x14.wrapping_add(initial[14]),
+        x15.wrapping_add(initial[15]),
+    ];
     let mut output = [0u8; BLOCK_BYTES];
-    for (index, word) in working.iter().enumerate() {
-        let mixed = word.wrapping_add(state[index]);
-        output[index * 4..index * 4 + 4].copy_from_slice(&mixed.to_le_bytes());
+    for (index, word) in words.iter().enumerate() {
+        output[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
     }
     output
 }

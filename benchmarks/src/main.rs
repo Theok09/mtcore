@@ -1,3 +1,4 @@
+use mtcore_crypto::RandomSource;
 use mtcore_crypto::{SeededRandom, ige_decrypt, ige_encrypt, sha256, sha256_pair};
 use mtcore_framing::{Decode, Decoder, Encoder, Transport};
 use mtcore_protocol::{AuthKey, Incoming, Session};
@@ -167,6 +168,23 @@ fn main() {
         std::hint::black_box(sha256(std::hint::black_box(&block)));
     }
     report("sha256 192B", iterations, start.elapsed());
+    let mut padding_stream = SeededRandom::from_seed([21u8; 32]);
+    let mut padding_block = [0u8; 64];
+    let start = Instant::now();
+    for _ in 0..iterations {
+        padding_stream.fill(&mut padding_block).expect("random");
+    }
+    report("chacha20 64B", iterations, start.elapsed());
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let mut stream = SeededRandom::from_seed([22u8; 32]);
+        let mut choice = [0u8; 1];
+        stream.fill(&mut choice).expect("random");
+        let mut padding = [0u8; 48];
+        stream.fill(&mut padding).expect("random");
+        std::hint::black_box((choice, padding));
+    }
+    report("padding stream 49B", iterations, start.elapsed());
 
     let start = Instant::now();
     let mut total = 0usize;
