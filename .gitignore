@@ -2,3 +2,8 @@
 /fuzz/target
 /fuzz/artifacts
 /fuzz/corpus
+__pycache__/
+*.py[cod]
+.venv/
+*.session
+*.session-journal

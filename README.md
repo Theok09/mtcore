@@ -35,3 +35,7 @@ cargo +nightly fuzz run engine -- -max_total_time=10
 ```
 
 The project uses the existing `MIT OR Apache-2.0` package license designation. Dependency license policy is recorded in `deny.toml`; NCSA is allowed for the fuzzing toolchain. See `LICENSE-MIT` and `LICENSE-APACHE`.
+
+## Telegram test-server experiment
+
+A separate, optional [Telethon-based experiment](experiments/telegram-test-dc/README.md) can connect to Telegram test DC 2 and, only when explicitly requested, log in or send a message to the test account itself. It is not integrated with the Rust core.
