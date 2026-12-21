@@ -1,0 +1,42 @@
+# Changelog
+
+## Unreleased
+
+### Protocol
+
+- MTProto 2.0 message encryption and decryption with the 36-byte key-schedule
+  fragments, verified against independent vectors and against Telegram test and
+  production data centre 2.
+- Diffie-Hellman authorization with a pinned RSA key and parameter validation.
+- Replay window, message-id window, sequence and salt adoption, duplicate
+  rejection, container and `gzip_packed` handling.
+- Abridged, intermediate, padded intermediate and full transports, plain and
+  obfuscated, each exercised against both data centres.
+- Recovery driven by `msgs_state_req`: retransmission only when the peer reports
+  it never received the message, waiting when it did, `Unconfirmed` when the peer
+  has forgotten it.
+
+### Client
+
+- Blocking client with jittered exponential backoff, per-call deadlines and
+  reconnect that resumes the session.
+- Concurrent engine with a byte budget, per-request cancellation, container
+  batching and recovery of every request in flight after a disconnect.
+- Versioned session persistence: atomic rename, checksum, permissions of 0600,
+  and rejection of truncated, foreign or newer files.
+
+### Runtime
+
+- Persistent worker pool for parallel frame decryption with an adaptive dispatch
+  policy.
+- Buffer pool with a hard byte budget, plaintext scrubbing through `zeroize`, and
+  zero-copy message bodies.
+- Vectored writes for the abridged and intermediate transports.
+
+### Known limitations
+
+- No media transfer, no update handling beyond exposing the messages, no
+  data-centre migration.
+- Login, two-factor and temporary-key binding are implemented but have never run
+  against a live account.
+- No independent security review, no soak test, no Windows or Linux CI run.

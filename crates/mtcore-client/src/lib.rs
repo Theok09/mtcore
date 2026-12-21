@@ -7,6 +7,7 @@ pub mod config;
 pub mod dc;
 mod login;
 pub mod media;
+pub mod persistence;
 pub mod rpc;
 mod scheduler;
 mod updates;
@@ -15,6 +16,7 @@ pub use binding::{BindError, BindRequest, build_bind_request};
 pub use client::{ClientError, MtProtoClient};
 pub use concurrent::{ConcurrentClient, Pending};
 pub use config::{ClientConfig, ResumeState};
+pub use persistence::{PersistError, load_or_none, save};
 pub use dc::{Config, ConfigError, DcOption, parse_config, parse_dc_options};
 pub use login::{
     CodeDelivery, LoginError, PasswordParameters, SentCode, check_password_request,

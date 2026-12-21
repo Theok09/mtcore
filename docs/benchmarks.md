@@ -257,3 +257,36 @@ run measures queueing rather than the client. Memory grows sub-linearly, from 1.
 MiB of growth at 32 in flight to 3.1 MiB at 1024, which is the byte budget doing
 its job. A million-request run is one environment variable away and has not been
 executed yet.
+
+### Concurrency sweep and the million-request run
+
+Twenty thousand requests per level, debug build, loopback peer:
+
+| in flight | throughput | p50 | p99 | p999 | RSS growth |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 30,233 req/s | 210 us | 359 us | 479 us | 1.26 MiB |
+| 16 | 38,550 req/s | 294 us | 563 us | 730 us | 1.60 MiB |
+| 32 | 44,434 req/s | 474 us | 786 us | 920 us | 1.76 MiB |
+| 64 | 47,949 req/s | 822 us | 1.37 ms | 1.51 ms | 1.90 MiB |
+| 96 | **48,506 req/s** | 1.18 ms | 2.03 ms | 2.23 ms | 1.96 MiB |
+| 128 | 47,700 req/s | 1.61 ms | 2.69 ms | 2.83 ms | 1.93 MiB |
+| 256 | 41,270 req/s | 3.50 ms | 6.19 ms | 6.38 ms | 1.95 MiB |
+| 512 | 33,468 req/s | 8.74 ms | 15.3 ms | 15.8 ms | 2.36 MiB |
+| 1024 | 24,027 req/s | 23.0 ms | 44.0 ms | 45.1 ms | 3.12 MiB |
+
+Throughput is flat between 64 and 128 in flight and falls after that: the loopback
+peer answers one frame at a time, so beyond the point where its queue saturates
+the client waits longer without doing more work. Memory growth stays between 1.3
+and 3.1 MiB across a 128-fold change in concurrency, which is the byte budget.
+
+One million requests, release build, 96 in flight:
+
+```
+stress: 1000000 requests in 2.000028333s (499993 req/s) p50 122.958us
+        p95 181.959us p99 275.917us p999 406.834us rss 2800 -> 28208 KiB
+```
+
+The resident set rises by 25 MiB and almost all of it is the harness: a million
+`Duration` samples is 16 MiB on its own. That number says nothing about engine
+memory, which is what the 20,000-request runs with a bounded window measure. The
+million-request run is a throughput and latency measurement, not a memory one.
