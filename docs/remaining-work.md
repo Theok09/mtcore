@@ -116,3 +116,29 @@ The decoder builds one `Value` tree per message, costing one allocation per deco
 ## Not planned here
 
 Independent security audit and constant-time hardening of the SRP exponentiation are outside what this repository can prove about itself. `docs/threat-model.md` records what is assumed; both remain open questions rather than engineering tasks with a test attached.
+
+## Recovery policy after the spec check
+
+`msgs_state_req` is the only mechanism the protocol offers for finding out
+whether an unanswered message arrived, and the specification states that a
+message the peer may have received must not be re-sent under its own id. The
+client therefore resolves every unanswered request through the reported status
+before it does anything else:
+
+| status | meaning | client action |
+| --- | --- | --- |
+| 1 | nothing is known about the message | `Unconfirmed`, no retransmission |
+| 2 | certainly not received, the id is inside the stored range | retransmit under a new id |
+| 3 | certainly not received yet, the id is above the stored range | retransmit under a new id |
+| 4 | received | wait for the answer the server owes |
+| 4 + 8/32/64/128 | received with ack, processing, answer or confirmation flags | wait |
+
+Two defects came out of writing the scenarios down. The status byte was masked
+with `0x0f`, so a status of `4|8` read as unknown and blocked recovery for any
+message the server had already acknowledged; the mask is `0x07`. And a
+retransmission could be built from the caller's borrowed body, which meant a
+request whose outbox entry was gone was still sent again under a new id.
+
+Still open in this area: the client reconnects once per call. A repeated
+disconnect inside one request, and the resumption of a whole batch of unresolved
+requests after a reconnect, are not covered yet.

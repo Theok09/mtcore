@@ -50,3 +50,18 @@ Message padding is drawn from a per-connection keystream rather than from the sy
 - **Secure seeding.** Seeding goes through `getrandom` inside `SystemRandom`. `SeededRandom::from_seed` exists for tests, the simulator and benchmarks only; no production path constructs it from a constant.
 - **What the padding is used for.** The stream fills the padding bytes, the one-byte padding length choice and the random `random:int128` of a temporary-key binding. It is not used for message keys, session ids or salts.
 - **What it is not.** The stream is not a general-purpose RNG and is not exposed to callers. `auth.bindTempAuthKey` and the session blob keep using the system source, because their output outlives a process.
+
+## Retransmission and duplicate execution
+
+A request that is retransmitted after the peer may have received it can be
+executed twice, and for a messaging API that means a duplicated message. The
+client never retransmits on its own initiative: it asks the peer for the status
+of the unanswered message and only retransmits when the peer reports that the
+message certainly did not arrive, under a new message id. When the peer reports
+that it forgot the message, the call fails with `Unconfirmed` and the caller
+decides what to do; the protocol provides no way to tell those cases apart.
+
+A reconnection reuses the authentication key and the session, so the peer is
+still able to answer a status query about a message that was sent before the
+connection broke. A reconnection that had to create a new session would lose
+that ability, which is why the client resumes instead of starting over.
