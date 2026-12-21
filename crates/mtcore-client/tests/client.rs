@@ -1317,12 +1317,53 @@ fn a_late_duplicate_answer_never_leaks_into_the_next_request() {
     handle.join().expect("server");
 }
 
-fn percentile(sorted: &[Duration], fraction: f64) -> Duration {
-    if sorted.is_empty() {
-        return Duration::ZERO;
+const BUCKET_MICROS: u64 = 4;
+const BUCKETS: usize = 4_096;
+
+struct Latency {
+    buckets: Vec<u32>,
+    overflow: u64,
+    count: u64,
+}
+
+impl Latency {
+    fn new() -> Self {
+        Self {
+            buckets: vec![0; BUCKETS],
+            overflow: 0,
+            count: 0,
+        }
     }
-    let index = ((sorted.len() as f64 - 1.0) * fraction).round() as usize;
-    sorted[index.min(sorted.len() - 1)]
+
+    fn record(&mut self, sample: Duration) {
+        self.count += 1;
+        let micros = sample.as_micros() as u64;
+        let index = (micros / BUCKET_MICROS) as usize;
+        if index < BUCKETS {
+            self.buckets[index] += 1;
+        } else {
+            self.overflow += 1;
+        }
+    }
+
+    fn percentile(&self, fraction: f64) -> Duration {
+        if self.count == 0 {
+            return Duration::ZERO;
+        }
+        let target = (self.count as f64 * fraction).ceil() as u64;
+        let mut seen = 0u64;
+        for (index, count) in self.buckets.iter().enumerate() {
+            seen += u64::from(*count);
+            if seen >= target {
+                return Duration::from_micros(index as u64 * BUCKET_MICROS);
+            }
+        }
+        Duration::from_micros(BUCKETS as u64 * BUCKET_MICROS)
+    }
+
+    fn reported(&self) -> u64 {
+        self.count
+    }
 }
 
 fn resident_kib() -> u64 {
@@ -1369,12 +1410,24 @@ fn sustained_traffic_reports_latency_and_memory() {
     let engine = ConcurrentClient::start(client, window).expect("engine");
     let rss_before = resident_kib();
     let started = std::time::Instant::now();
-    let mut latencies = Vec::with_capacity(total);
+    let mut latencies = Latency::new();
+    let mut completed: Vec<u64> = vec![0; total.div_ceil(64)];
+    let mut completed_count = 0usize;
+    let mark = |index: usize, completed: &mut Vec<u64>| {
+        let word = index / 64;
+        let bit = 1u64 << (index % 64);
+        assert!(
+            completed[word] & bit == 0,
+            "request {index} completed twice"
+        );
+        completed[word] |= bit;
+    };
     let mut pending = Vec::new();
     for index in 0..total {
         let submitted = std::time::Instant::now();
         pending.push((
             submitted,
+            index,
             engine
                 .submit(
                     vec![index as u8, 0xee, 0x01, 0x00],
@@ -1384,32 +1437,37 @@ fn sustained_traffic_reports_latency_and_memory() {
                 .expect("submit"),
         ));
         if pending.len() == window {
-            for (at, entry) in pending.drain(..) {
+            for (at, index, entry) in pending.drain(..) {
                 assert_eq!(entry.wait().expect("body"), vec![8, 1, 2, 3]);
-                latencies.push(at.elapsed());
+                mark(index, &mut completed);
+                completed_count += 1;
+                latencies.record(at.elapsed());
             }
         }
     }
-    for (at, entry) in pending.drain(..) {
+    for (at, index, entry) in pending.drain(..) {
         assert_eq!(entry.wait().expect("body"), vec![8, 1, 2, 3]);
-        latencies.push(at.elapsed());
+        mark(index, &mut completed);
+        completed_count += 1;
+        latencies.record(at.elapsed());
     }
     let elapsed = started.elapsed();
-    latencies.sort();
     let rss_after = resident_kib();
     println!(
         "stress: {} requests in {:?} ({:.0} req/s) p50 {:?} p95 {:?} p99 {:?} p999 {:?} rss {} -> {} KiB",
         total,
         elapsed,
         total as f64 / elapsed.as_secs_f64(),
-        percentile(&latencies, 0.50),
-        percentile(&latencies, 0.95),
-        percentile(&latencies, 0.99),
-        percentile(&latencies, 0.999),
+        latencies.percentile(0.50),
+        latencies.percentile(0.95),
+        latencies.percentile(0.99),
+        latencies.percentile(0.999),
         rss_before,
         rss_after
     );
-    assert_eq!(latencies.len(), total);
+    assert_eq!(latencies.reported(), total as u64);
+    assert_eq!(completed_count, total);
+    assert_eq!(completed_count as u64, latencies.reported());
     assert!(engine.in_flight() == 0);
     drop(engine);
     assert_eq!(handle.join().expect("server"), total);

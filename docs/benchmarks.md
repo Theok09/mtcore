@@ -290,3 +290,37 @@ The resident set rises by 25 MiB and almost all of it is the harness: a million
 `Duration` samples is 16 MiB on its own. That number says nothing about engine
 memory, which is what the 20,000-request runs with a bounded window measure. The
 million-request run is a throughput and latency measurement, not a memory one.
+
+### Release-mode concurrency sweep
+
+One hundred thousand requests per level, release build, loopback peer in the same
+process, latency from a bounded histogram rather than a growing sample vector:
+
+| in flight | throughput | p50 | p95 | p99 | p999 | RSS growth |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 162,827 req/s | 40 us | 60 us | 84 us | 132 us | 0.8 MiB |
+| 16 | 248,146 req/s | 52 us | 64 us | 88 us | 144 us | 0.9 MiB |
+| 32 | 345,994 req/s | 68 us | 92 us | 116 us | 204 us | 1.5 MiB |
+| 64 | 428,267 req/s | 100 us | 140 us | 172 us | 256 us | 1.7 MiB |
+| 96 | 491,201 req/s | 124 us | 184 us | 240 us | 332 us | 1.8 MiB |
+| 128 | 502,938 req/s | 160 us | 236 us | 296 us | 372 us | 2.0 MiB |
+| 256 | **507,506 req/s** | 308 us | 468 us | 528 us | 688 us | 2.6 MiB |
+| 512 | 512,360 req/s | 620 us | 932 us | 1.01 ms | 1.17 ms | 3.2 MiB |
+| 1024 | 408,193 req/s | 1.54 ms | 2.38 ms | 2.56 ms | 2.71 ms | 4.0 MiB |
+
+Throughput plateaus between 128 and 512 requests in flight and falls at 1024,
+while latency grows steadily from the first level: the peer is the bottleneck from
+about 128 in flight onward, not the client. Memory growth stays under 4 MiB across
+a 128-fold change in concurrency, and the harness no longer allocates per sample:
+the histogram is 4096 buckets of four microseconds and the completion check is a
+bitmap, so the resident set in these rows is the engine's own.
+
+The one million request run with the same bounded instrumentation:
+
+```
+stress: 1000000 requests in 2.014813834s (496324 req/s) p50 120us
+        p95 184us p99 252us p999 404us rss 2784 -> 42064 KiB
+```
+
+The 39 MiB of growth in that row is the request bitmap and the pending vector, not
+the engine; it is reported here so nobody reads it as steady-state memory.

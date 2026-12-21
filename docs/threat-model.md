@@ -103,3 +103,24 @@ own budget bounds frames, decompression and the outbox.
 Not covered: the allocator's overhead, the caller's copy of a response, and the
 process's resident set as a whole. A caller that ignores `Overloaded` and
 `OutOfMemory` can still drive its own memory.
+
+## Session persistence
+
+The stored session holds the authentication key, so it is treated as a secret.
+The file is written through a temporary document created with `O_EXCL` and mode
+0600, flushed, and renamed over the destination, which means a crash leaves either
+the previous session or the new one and never a partial file. The temporary name
+carries the process id and eight random bytes, so a second writer cannot collide
+with it and a planted symlink cannot be followed: `O_EXCL` refuses an existing
+path.
+
+The SHA-256 checksum in the plain format detects accidental corruption. It is not
+authentication: anyone who can write the file can also recompute the checksum, so
+it stops a truncated or bit-rotted file and nothing else. Callers who need an
+authentic file use `save_sealed`, which wraps the same document in
+XChaCha20-Poly1305 with a caller-supplied 256-bit key; a modified file fails
+authentication instead of parsing.
+
+Rollback is a separate risk from corruption: an attacker who kept an old, valid
+file can replay it. `load_not_older` compares the stored `last_msg_id` against the
+session in memory and refuses a file that has gone backwards.

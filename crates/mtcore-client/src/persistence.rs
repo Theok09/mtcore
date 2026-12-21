@@ -1,5 +1,7 @@
 use crate::client::ClientError;
 use crate::config::ResumeState;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use mtcore_crypto::sha256;
 use mtcore_protocol::{AuthKey, SessionState};
 use std::io::Write;
@@ -18,6 +20,8 @@ pub enum PersistError {
     UnsupportedVersion(u16),
     BadChecksum,
     ShortWrite,
+    Unsealed,
+    RolledBack,
 }
 
 impl std::fmt::Display for PersistError {
@@ -25,6 +29,12 @@ impl std::fmt::Display for PersistError {
         match self {
             Self::Io(error) => write!(formatter, "persistence I/O failure: {error}"),
             Self::Corrupt => formatter.write_str("the stored session is not a known session file"),
+            Self::Unsealed => {
+                formatter.write_str("the stored session cannot be authenticated with this key")
+            }
+            Self::RolledBack => {
+                formatter.write_str("the stored session is older than the one in memory")
+            }
             Self::UnsupportedVersion(version) => {
                 write!(
                     formatter,
@@ -124,19 +134,121 @@ pub fn stub_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+fn unique_stub_path(path: &Path) -> PathBuf {
+    let base = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let mut nonce = [0u8; 8];
+    let _ = mtcore_crypto::RandomSource::fill(&mut mtcore_crypto::SystemRandom::new(), &mut nonce);
+    let mut name = std::ffi::OsString::from(base);
+    name.push(format!(
+        ".{}.{}.new",
+        std::process::id(),
+        u64::from_le_bytes(nonce)
+    ));
+    path.with_file_name(name)
+}
+
+pub const SEAL_MAGIC: [u8; 8] = *b"MTCORESE";
+const SEAL_NONCE_BYTES: usize = 24;
+
+pub fn encode_sealed(state: &ResumeState, key: &[u8; 32]) -> Vec<u8> {
+    let plaintext = encode(state);
+    let mut nonce = [0u8; SEAL_NONCE_BYTES];
+    let _ = mtcore_crypto::RandomSource::fill(&mut mtcore_crypto::SystemRandom::new(), &mut nonce);
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let ciphertext = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &plaintext,
+                aad: &SEAL_MAGIC,
+            },
+        )
+        .unwrap_or_default();
+    let mut sealed = Vec::with_capacity(SEAL_MAGIC.len() + SEAL_NONCE_BYTES + ciphertext.len());
+    sealed.extend_from_slice(&SEAL_MAGIC);
+    sealed.extend_from_slice(&nonce);
+    sealed.extend_from_slice(&ciphertext);
+    sealed
+}
+
+pub fn decode_sealed(bytes: &[u8], key: &[u8; 32]) -> Result<ResumeState, PersistError> {
+    if bytes.len() < SEAL_MAGIC.len() + SEAL_NONCE_BYTES + 16 {
+        return Err(PersistError::Corrupt);
+    }
+    if bytes[..SEAL_MAGIC.len()] != SEAL_MAGIC {
+        return Err(PersistError::Corrupt);
+    }
+    let nonce = &bytes[SEAL_MAGIC.len()..SEAL_MAGIC.len() + SEAL_NONCE_BYTES];
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let plaintext = cipher
+        .decrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: &bytes[SEAL_MAGIC.len() + SEAL_NONCE_BYTES..],
+                aad: &SEAL_MAGIC,
+            },
+        )
+        .map_err(|_| PersistError::Unsealed)?;
+    decode(&plaintext)
+}
+
 pub fn save(path: &Path, state: &ResumeState) -> Result<(), PersistError> {
-    let bytes = encode(state);
-    let temporary = stub_path(path);
+    write_atomically(path, &encode(state))
+}
+
+pub fn save_sealed(path: &Path, state: &ResumeState, key: &[u8; 32]) -> Result<(), PersistError> {
+    let envelope = encode_sealed(state, key);
+    write_atomically(path, &envelope)
+}
+
+pub fn load_sealed(path: &Path, key: &[u8; 32]) -> Result<ResumeState, PersistError> {
+    let bytes = std::fs::read(path)?;
+    decode_sealed(&bytes, key)
+}
+
+pub fn load_not_older(path: &Path, current: &ResumeState) -> Result<ResumeState, PersistError> {
+    let stored = load(path)?;
+    if stored.session.last_msg_id < current.session.last_msg_id {
+        return Err(PersistError::RolledBack);
+    }
+    Ok(stored)
+}
+
+pub fn clear_stubs(path: &Path) -> Result<usize, PersistError> {
+    let directory = path.parent().unwrap_or(Path::new("."));
+    let base = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let mut removed = 0;
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(&base) && name.ends_with(".new") {
+            std::fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), PersistError> {
+    let temporary = unique_stub_path(path);
     {
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
         let mut file = options.open(&temporary)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
     }
     std::fs::rename(&temporary, path)?;
@@ -261,6 +373,67 @@ mod tests {
             assert_eq!(mode & 0o077, 0, "mode {mode:o}");
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_sealed_session_needs_the_key_and_never_leaks_the_auth_key() {
+        let key = [9u8; 32];
+        let sealed = encode_sealed(&state(), &key);
+        assert!(sealed.starts_with(&SEAL_MAGIC));
+        assert!(
+            !sealed.windows(16).any(|window| window == [0x5a; 16]),
+            "the sealed file exposes the auth key"
+        );
+        let opened = decode_sealed(&sealed, &key).expect("open");
+        assert_eq!(opened.auth_key.id(), state().auth_key.id());
+        assert!(matches!(
+            decode_sealed(&sealed, &[10u8; 32]),
+            Err(PersistError::Unsealed)
+        ));
+        let mut tampered = sealed.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        assert!(matches!(
+            decode_sealed(&tampered, &key),
+            Err(PersistError::Unsealed)
+        ));
+    }
+
+    #[test]
+    fn a_rolled_back_session_is_refused() {
+        let path = temporary_path("rollback");
+        let mut newer = state();
+        newer.session.last_msg_id += 400;
+        save(&path, &state()).expect("save");
+        assert!(matches!(
+            load_not_older(&path, &newer),
+            Err(PersistError::RolledBack)
+        ));
+        assert!(load_not_older(&path, &state()).is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_crash_before_the_rename_leaves_the_previous_session_intact() {
+        let path = temporary_path("crash");
+        save(&path, &state()).expect("first save");
+        let mut stub = unique_stub_path(&path);
+        std::fs::write(&stub, b"half a session").expect("stub");
+        assert!(stub.exists());
+        let loaded = load(&path).expect("the destination is untouched");
+        assert_eq!(loaded.session.session_id, 42);
+        assert_eq!(clear_stubs(&path).expect("clear"), 1);
+        assert!(!stub.exists());
+        std::fs::remove_file(&path).expect("cleanup");
+        stub.set_extension("gone");
+    }
+
+    #[test]
+    fn an_existing_stub_is_never_reused() {
+        let path = temporary_path("stubreuse");
+        let first = unique_stub_path(&path);
+        let second = unique_stub_path(&path);
+        assert_ne!(first, second);
     }
 
     #[test]
