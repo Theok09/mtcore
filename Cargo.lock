@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtcore-network"
+version = "0.1.0"
+dependencies = [
+ "mtcore-buffer",
+ "mtcore-framing",
+ "mtcore-types",
+]
+
+[[package]]
 name = "mtcore-protocol"
 version = "0.1.0"
 dependencies = [

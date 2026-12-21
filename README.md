@@ -1,6 +1,6 @@
 # mtcore
 
-An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It does not connect to Telegram or implement authentication, encryption, sessions, RPC, transport obfuscation, or a complete protocol client. APIs and defaults are provisional.
+An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It includes a standalone native TCP transport adapter, but does not implement MTProto authentication, encryption, sessions, RPC, transport obfuscation, or a complete protocol client. APIs and defaults are provisional.
 
 ## Workspace
 
@@ -9,6 +9,7 @@ An experimental Rust foundation for MTProto, structured as a sans-I/O workspace.
 - `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. No schema or recursive object decoder is implemented.
 - `mtcore-framing`: abridged, intermediate, padded intermediate, and full transport framing, quick-ack recognition, transport errors, and CRC32.
 - `mtcore-protocol`: a deterministic, synchronous connection lifecycle event/action kernel with atomic transitions.
+- `mtcore-network`: a blocking native TCP transport adapter using the core framing and shared logical-byte budget; it does not implement handshake or authentication.
 - `mtcore-sim`: deterministic event replay plus a virtual-time simulator with scripted connection outcomes, timer scheduling, bounded queues, and integration with the real framing decoder and bounded buffer.
 
 ## Commands
@@ -39,3 +40,5 @@ The project uses the existing `MIT OR Apache-2.0` package license designation. D
 ## Telegram test-server experiment
 
 A separate, optional [Telethon-based experiment](experiments/telegram-test-dc/README.md) can connect to Telegram test DC 2 and, only when explicitly requested, log in or send a message to the test account itself. It is not integrated with the Rust core.
+
+The native [TCP transport adapter](specifications/network-adapter.md) has loopback tests and a test-DC preamble example. It does not yet drive the protocol engine or complete an MTProto handshake.

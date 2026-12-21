@@ -1,0 +1,11 @@
+[package]
+name = "mtcore-network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+mtcore-buffer = { version = "0.1.0", path = "../mtcore-buffer" }
+mtcore-framing = { version = "0.1.0", path = "../mtcore-framing" }
+mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
