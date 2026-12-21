@@ -54,3 +54,17 @@ A separate local run measures a 65,536-byte logical buffer held full while repea
 | 1024 bytes | 1153.86 ns/op | 44.96 / 44.25 ns/op |
 
 The previous implementation compacted the live data whenever its tail ran out of capacity. The revised policy can allocate additional capacity when the consumed prefix is small, avoiding repeated copying at the cost of retaining more capacity. The logical byte limit remains unchanged; neither version bounds allocation capacity or RSS. Results are single-machine measurements and should not be extrapolated to all workloads.
+
+## Profile-guided optimisation
+
+PGO was measured rather than assumed, and it did not help. A profile was collected by running `mtcore-benchmarks` twice under `-Cprofile-generate`, merged with `llvm-profdata merge`, and the benchmark rebuilt with `-Cprofile-use`. The build kept `--cfg aes_armv8`, without which the AES backend silently falls back to the portable path and every session number degrades by an order of magnitude — an easy mistake that this exercise made once and the numbers caught.
+
+| Metric | Without PGO | With PGO |
+| --- | --- | --- |
+| session seal 128B | 0.49-0.60 us | 0.60 us |
+| session open 128B | 0.32-0.35 us | 0.35 us |
+| session seal 4KiB | 1.10 GB/s | 1.10 GB/s |
+| transport parse | 49 GB/s | 50 GB/s |
+| benchmark binary | 1.02 MiB | 1.03 MiB |
+
+The differences are inside the run-to-run spread on this machine. The reason is visible in the profile: the hot path is a tight loop over library code (`sha2`'s assembly backend, the `aes` crate's intrinsics, `memcpy`), which is already inlined and branch-predictable, and the benchmark harness has no application-level branch structure for a profile to specialise. PGO is therefore not part of the build; it would add a two-pass build to every CI run for no measurable gain. Revisit if the client grows a branch-heavy control plane, such as update application or media scheduling, where profiles usually do pay.
