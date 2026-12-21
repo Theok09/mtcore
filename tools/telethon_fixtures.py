@@ -21,3 +21,6 @@ for name, codec in [("abridged", AbridgedPacketCodec), ("intermediate", Intermed
         wire = codec(None).encode_packet(bytes([0x5a]) * length)
         lines.append(f"{name} {length} {wire.hex()}")
 (root / "telethon-framing-1.46.0.txt").write_text("\n".join(lines) + "\n")
+codec = FullPacketCodec(None)
+lines = [codec.encode_packet(bytes([value]) * 4).hex() for value in [1, 2, 3, 4]]
+(root / "telethon-full-sequence-1.46.0.txt").write_text("\n".join(lines) + "\n")

@@ -7,7 +7,7 @@ Status: partial, not a completed or production-ready phase. Evidence below is fr
 | Check | Status | Evidence |
 | --- | --- | --- |
 | Formatting | pass | `cargo fmt --all -- --check` exited 0. |
-| Workspace tests | pass | `cargo test --workspace --locked`: 73 passed, 0 failed (including shared-budget and integration tests). |
+| Workspace tests | pass | `cargo test --workspace --locked`: 77 passed, 0 failed (including shared-budget and integration tests). |
 | Clippy | pass | `cargo clippy --workspace --all-targets --locked -- -D warnings` exited 0. |
 | TL boundary, fixture, and property tests | pass | `mtcore-tl` unit tests plus `boundaries.rs`, `conformance.rs`, `properties.rs` cover 0/1/252/253/254/255/65535 boundaries, max headers without allocation, invalid markers, nonzero padding, invalid UTF-8, numeric and NaN bit boundaries, boxed/bare vectors, count limits, per-byte truncation, writer limit atomicity, and deterministic property loops. |
 | Framing fixtures and boundaries | pass | `mtcore-framing` unit tests plus `boundaries.rs`, `conformance.rs`, `streaming.rs` cover independent CRC fixtures, CRC standard check value, abridged 126/127 transition, quick-ack byte order, padded 0..15 padding, padded quick-ack 8..16 bodies, `i32::MIN` transport errors, sequence/CRC rollback, zero-length policy, and `LimitedBuffer` integration. |
@@ -17,7 +17,7 @@ Status: partial, not a completed or production-ready phase. Evidence below is fr
 | Benchmarks | pass (local baseline only) | `cargo bench --workspace --locked`; inputs, environment, and results are in `specifications/benchmarks.md`. Slicing-by-8 CRC improved full 1024-byte encode from 3474.64 to 847.22 ns/op and decode from 3559.31 to 741.94 ns/op on this machine versus the prior single-table CRC implementation. |
 | No source comments | pass | `find` plus `grep` over all `.rs` files excluding target directories found no `//` or `/*` comments. |
 | Miri | partial | Workspace suite passed with seven long-running tests filtered; the unfiltered run remains unverified. See additional verification below. |
-| Cross-platform CI | pass | GitHub Actions run 50854603559 passed on Ubuntu, macOS and Windows for commit 70c2b08. |
+| Cross-platform CI | pass | GitHub Actions run 50855331888 passed on Ubuntu, macOS and Windows for commit 1fbecb3; changes after that commit need a new run. |
 | Dependency and license audit | pass with scope limits | cargo-deny advisory and configured license checks passed for workspace and fuzz dependencies. See additional verification below. |
 | TL schema/recursive decoding | fail/unsupported | No schema-based constructors, nested object decoding, or recursive decoder exists. `ResourceLimits::max_decode_depth` is reserved and unused; this is documented rather than claimed as protection. |
 | Sustained fuzzing, coverage, full Telegram conformance | unverified | Only short smoke fuzzing and independently derived fixtures were run; no differential comparison against a full independent implementation or coverage report exists. |
@@ -36,7 +36,7 @@ Status: partial, not a completed or production-ready phase. Evidence below is fr
 
 - No authentication, encryption, handshake, sessions, RPC, obfuscation, WebSocket, persistent storage, UI, or production client behavior.
 - The Miri workspace suite passed with seven tests filtered; an unfiltered Miri run has not finished. Unsafe code is forbidden in workspace crates but dependencies are outside that guarantee.
-- GitHub Actions passed on Ubuntu, macOS and Windows for commit 70c2b08; MSRV 1.85 has not been separately verified with an installed 1.85 toolchain.
+- GitHub Actions passed on Ubuntu, macOS and Windows for commit 1fbecb3; MSRV 1.85 has not been separately verified with an installed 1.85 toolchain.
 - Advisory and configured license checks passed at the time of the run; these checks are not a source-code audit.
 - Fuzzing includes 181-second runs per target, not a sustained campaign; coverage reporting was not run.
 - Benchmarks are single-machine indicative measurements, not performance guarantees.
@@ -58,5 +58,11 @@ Status: partial, not a completed or production-ready phase. Evidence below is fr
 - GitHub Actions run https://github.com/Theok09/mtcore/actions/runs/50854603559 passed formatting, tests and clippy on Ubuntu, macOS and Windows for commit `70c2b08`. Later revisions need their own CI result.
 - A workspace Miri run passed with seven expensive tests filtered: the large buffer stress test, randomized short-input framing test, CRC stress test, three randomized TL property tests and concurrent budget stress test. It is not an unfiltered Miri pass.
 - The three fuzz targets ran for 181 seconds each on the pre-budget build, without findings: TL 114,587,621 executions, framing 95,514,331 and engine 39,951,656. These remain time-limited runs, not continuous fuzzing.
-- The optional shared logical-byte budget is implemented for participating buffer and TL writer instances; it is not a universal heap or process-wide governor. See `resource-budgets.md` for ownership boundaries and exclusions.
+- The optional shared logical-byte budget is implemented for participating buffer, TL writer, framing output and action queue instances; it is not a universal heap or process-wide governor. See `resource-budgets.md` for ownership boundaries and exclusions.
 - The existing package metadata's `MIT OR Apache-2.0` designation is accompanied by license texts. `deny.toml` permits MIT, Apache-2.0 and NCSA; `cargo deny check advisories licenses` passed for the workspace and the separate fuzz workspace.
+
+## Current change set
+
+Budgeted framing outputs retain their logical-byte charge until drop or transfer; action queues can reserve per-action logical bytes from the same budget. Existing unbudgeted paths remain supported and simulator trace allocations remain outside this budget. Full sequence fixtures were generated independently with Telethon 1.46.0 and cover four consecutive Full transport frames.
+
+The current change set was verified locally with 77 workspace tests, formatting and clippy. Miri passed four focused shared-budget tests and both independent framing fixture tests; the concurrent stress test was filtered from Miri. The framing fuzz target additionally compares budgeted and ordinary encoders and completed 6,202,820 iterations in 31 seconds without a finding. These checks do not replace a sustained campaign or establish a process-wide memory bound. Cross-platform CI results for earlier commits do not validate this change set until its own run completes.

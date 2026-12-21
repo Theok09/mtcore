@@ -34,3 +34,23 @@ fn matches_telethon_transport_envelopes() {
         );
     }
 }
+
+#[test]
+fn full_sequence_matches_telethon_across_multiple_frames() {
+    let fixtures =
+        include_str!("../../../specifications/fixtures/telethon-full-sequence-1.46.0.txt");
+    let mut encoder = Encoder::new(Transport::Full, 1024);
+    let mut decoder = Decoder::new(Transport::Full, 1024);
+    for (index, line) in fixtures.lines().enumerate() {
+        let payload = vec![(index + 1) as u8; 4];
+        let expected = from_hex(line);
+        assert_eq!(encoder.encode(&payload, &[]).unwrap(), expected);
+        assert_eq!(
+            decoder.decode(&expected).unwrap(),
+            Decode::Item {
+                consumed: expected.len(),
+                item: Item::Frame(&payload),
+            }
+        );
+    }
+}

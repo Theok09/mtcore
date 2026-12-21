@@ -14,6 +14,7 @@ name = "mtcore-framing"
 version = "0.1.0"
 dependencies = [
  "mtcore-buffer",
+ "mtcore-types",
 ]
 
 [[package]]

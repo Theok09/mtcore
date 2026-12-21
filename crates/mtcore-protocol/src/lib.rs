@@ -34,8 +34,15 @@ pub enum EngineError {
 #[derive(Debug, Default)]
 pub struct Actions {
     items: Vec<Action>,
+    reservation: Option<mtcore_types::Reservation>,
 }
 impl Actions {
+    pub fn with_budget(budget: &mtcore_types::MemoryBudget) -> Self {
+        Self {
+            items: Vec::new(),
+            reservation: Some(budget.reservation()),
+        }
+    }
     pub fn as_slice(&self) -> &[Action] {
         &self.items
     }
@@ -47,6 +54,9 @@ impl Actions {
     }
     pub fn clear(&mut self) {
         self.items.clear();
+        if let Some(reservation) = &mut self.reservation {
+            let _ = reservation.shrink(reservation.len());
+        }
     }
 }
 #[derive(Debug)]
@@ -176,10 +186,20 @@ impl Engine {
         {
             return Err(EngineError::Backpressure);
         }
-        output
-            .items
-            .try_reserve(count)
-            .map_err(|_| EngineError::AllocationFailed)?;
+        let charge = count
+            .checked_mul(std::mem::size_of::<Action>())
+            .ok_or(EngineError::Backpressure)?;
+        if let Some(reservation) = &mut output.reservation {
+            reservation
+                .try_grow(charge)
+                .map_err(|_| EngineError::Backpressure)?;
+        }
+        if output.items.try_reserve(count).is_err() {
+            if let Some(reservation) = &mut output.reservation {
+                let _ = reservation.shrink(charge);
+            }
+            return Err(EngineError::AllocationFailed);
+        }
         output.items.extend_from_slice(&actions[..count]);
         self.state = next;
         self.timer_id = timer_id;

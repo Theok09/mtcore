@@ -184,6 +184,22 @@ pub struct Encoder {
     max_frame: usize,
     sequence: u32,
 }
+#[derive(Debug)]
+pub struct BudgetedFrame {
+    bytes: Vec<u8>,
+    reservation: mtcore_types::Reservation,
+}
+impl BudgetedFrame {
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn charged_bytes(&self) -> usize {
+        self.reservation.len()
+    }
+    pub fn into_vec(self) -> Vec<u8> {
+        self.bytes
+    }
+}
 impl Encoder {
     pub fn new(transport: Transport, max_frame: usize) -> Self {
         Self {
@@ -194,6 +210,32 @@ impl Encoder {
     }
     pub fn encode(&mut self, payload: &[u8], padding: &[u8]) -> Result<Vec<u8>, FrameError> {
         self.encode_with_quick_ack(payload, padding, false)
+    }
+    pub fn encode_budgeted(
+        &mut self,
+        payload: &[u8],
+        padding: &[u8],
+        request_quick_ack: bool,
+        budget: &mtcore_types::MemoryBudget,
+    ) -> Result<BudgetedFrame, FrameError> {
+        let body = payload
+            .len()
+            .checked_add(padding.len())
+            .ok_or(FrameError::LimitExceeded)?;
+        let overhead = match self.transport {
+            Transport::Abridged if payload.len() / 4 < 127 => 1usize,
+            Transport::Abridged | Transport::Intermediate | Transport::PaddedIntermediate => 4,
+            Transport::Full => 12,
+        };
+        let total = body
+            .checked_add(overhead)
+            .ok_or(FrameError::LimitExceeded)?;
+        let mut reservation = budget.reservation();
+        reservation
+            .try_grow(total)
+            .map_err(|_| FrameError::LimitExceeded)?;
+        let bytes = self.encode_with_quick_ack(payload, padding, request_quick_ack)?;
+        Ok(BudgetedFrame { bytes, reservation })
     }
     pub fn encode_with_quick_ack(
         &mut self,
