@@ -22,7 +22,7 @@ cargo bench --workspace --locked
 
 ## Status
 
-Phase 01 is a foundation in progress, not a complete or production-ready phase. Implemented and locally verified: TL primitives and boundary/property tests, framing envelopes and independent CRC fixtures, bounded buffer integration, protocol transition table and tests, virtual-time simulator, benchmark harness, and short fuzz smoke runs. Miri, sustained fuzzing, cross-platform CI execution, dependency audits, and full Telegram interoperability are not verified. See [acceptance status](specifications/phase-01-acceptance.md), [architecture](specifications/architecture.md), [invariants](specifications/invariants.md), [threat model](specifications/threat-model.md), and [benchmarks](specifications/benchmarks.md). Implementations are not independently audited.
+Phase 01 is a foundation in progress, not a complete or production-ready phase. Implemented and locally verified: TL primitives and boundary/property tests, framing envelopes and independent CRC fixtures, bounded buffer integration, protocol transition table and tests, virtual-time simulator, benchmark harness, and short fuzz smoke runs. A filtered workspace Miri run, advisory and license checks, and cross-platform CI have passed. Sustained fuzzing and full Telegram interoperability remain unverified. See [acceptance status](specifications/phase-01-acceptance.md), [architecture](specifications/architecture.md), [invariants](specifications/invariants.md), [threat model](specifications/threat-model.md), and [benchmarks](specifications/benchmarks.md). Implementations are not independently audited.
 
 ## Fuzzing
 

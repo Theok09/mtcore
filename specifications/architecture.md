@@ -4,9 +4,9 @@ This workspace separates binary TL, transport framing, resource-limited bufferin
 
 ## Crate boundaries and dependencies
 
-- `mtcore-types` is a leaf crate containing `ResourceLimits`.
-- `mtcore-buffer` is a leaf crate implementing `LimitedBuffer`.
-- `mtcore-tl` is a leaf crate implementing TL primitives.
+- `mtcore-types` is a leaf crate containing `ResourceLimits` and the optional shared logical-byte budget.
+- `mtcore-buffer` depends on `mtcore-types` and implements `LimitedBuffer`.
+- `mtcore-tl` depends on `mtcore-types` and implements TL primitives.
 - `mtcore-framing` depends only on workspace crates in dev-dependencies (`mtcore-buffer` for streaming tests).
 - `mtcore-protocol` depends on `mtcore-types`.
 - `mtcore-sim` depends on `mtcore-types`, `mtcore-protocol`, `mtcore-framing`, and `mtcore-buffer`. Core crates never depend on the simulator.
