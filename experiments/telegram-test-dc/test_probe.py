@@ -49,6 +49,25 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             await probe.run(client, False, True, {})
         client.connect.assert_not_awaited()
 
+class HandshakeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pong_and_disconnect(self):
+        import handshake_probe
+        sender = AsyncMock()
+        sender.send.return_value.ping_id = handshake_probe.PING_ID
+        with contextlib.redirect_stdout(io.StringIO()):
+            await handshake_probe.probe(sender, object(), object())
+        sender.connect.assert_awaited_once()
+        sender.send.assert_awaited_once()
+        sender.disconnect.assert_awaited_once()
+
+    async def test_invalid_pong_disconnects(self):
+        import handshake_probe
+        sender = AsyncMock()
+        sender.send.return_value.ping_id = 0
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
+            await handshake_probe.probe(sender, object(), object())
+        sender.disconnect.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()

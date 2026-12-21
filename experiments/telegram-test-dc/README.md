@@ -41,3 +41,11 @@ cargo run --locked -p mtcore-framing --example test_dc_probe
 ```
 
 This opens a TCP connection to test DC 2 and sends the abridged transport preamble from `mtcore-framing`. It does not send an MTProto request, read or validate a server response, perform a handshake, or authenticate. It requires external network access; it is not run in CI.
+
+## Handshake and encrypted ping without login
+
+```sh
+python experiments/telegram-test-dc/handshake_probe.py
+```
+
+This separate Telethon-based probe creates a temporary authorization key with test DC 2, sends an encrypted MTProto ping and validates its pong. It does not need `TG_API_ID`, does not log in, send a chat message or save a session. It exercises Telethon's MTProto implementation, not the Rust `mtcore` handshake. The key is held only in memory.
