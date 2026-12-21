@@ -210,3 +210,24 @@ real round trip. Memory grows by about 470 KiB while 32 requests are in flight a
 does not grow with the number of requests, which is what the byte budget and the
 buffer pool are for. This is a smoke measurement, not the sustained stress run the
 release blockers still ask for.
+
+### Where the remaining allocations go
+
+A batch of 64 frames of 4 KiB, attributed by measuring each path separately:
+
+| measurement | allocs/op | bytes/op |
+| --- | ---: | ---: |
+| one frame decoded on the serial path | 2.0 | 4.2 KiB |
+| 64 frames where the harness clones every frame | 164 | 281 KiB |
+| 64 frames handed over and returned by the decoder | **99** | **12.8 KiB** |
+| the harness's own clone of 64 frames | 65 | 268 KiB |
+
+Three conclusions. The harness's own `clone` accounts for 65 allocations and all
+of the byte volume, so the engine's real cost for a batch is the 99 small
+bookkeeping allocations (1.5 per frame, 200 bytes each) rather than the 164 the
+first row suggests. The serial single-frame path costs two allocations because it
+copies the plaintext into a shared buffer; the pooled path does not copy at all,
+which is what took a batch from 268 KiB to 12.8 KiB. What remains is per-chunk
+bookkeeping: the chunk vector, each chunk's plaintext list, one boxed job per
+chunk, the result channel and the recycled frame list. Reusing those across calls
+is the next step, and it is worth at most 12.8 KiB per batch.

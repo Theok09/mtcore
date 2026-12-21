@@ -17,7 +17,7 @@ use mtcore_protocol::{
 use mtcore_protocol::{Engine as ProtocolEngine, EngineError};
 use mtcore_schema::Schema;
 use mtcore_storage::{StoredSession, seal};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PING: u32 = 0x7abe_77ec;
 const GET_CONFIG: u32 = mtcore_protocol::generated::ids::HELP_GET_CONFIG;
@@ -46,6 +46,7 @@ pub enum ClientError {
     Migration { dc: i32 },
     RetriesExhausted,
     Unconfirmed { message_id: i64 },
+    DeadlineExceeded,
     Cancelled,
     Overloaded,
     Aborted { reason: String },
@@ -74,6 +75,9 @@ impl std::fmt::Display for ClientError {
                 write!(formatter, "the account must migrate to data center {dc}")
             }
             Self::RetriesExhausted => formatter.write_str("request retries were exhausted"),
+            Self::DeadlineExceeded => {
+                formatter.write_str("the request did not finish within its deadline")
+            }
             Self::Cancelled => formatter.write_str("the request was cancelled"),
             Self::Unconfirmed { message_id } => write!(
                 formatter,
@@ -150,6 +154,7 @@ pub struct MtProtoClient {
     random: SeededRandom,
     max_attempts: u32,
     max_flood_wait: Duration,
+    call_deadline: Option<Duration>,
     dc: i32,
     closed: bool,
     frame: Vec<u8>,
@@ -196,6 +201,7 @@ impl MtProtoClient {
                         .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
                     max_attempts,
                     max_flood_wait: config.max_flood_wait,
+                    call_deadline: None,
                     dc: resume.dc,
                     closed: false,
                     frame: Vec::new(),
@@ -237,6 +243,7 @@ impl MtProtoClient {
                     .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
                 max_attempts,
                 max_flood_wait: config.max_flood_wait,
+                call_deadline: None,
                 dc: config.dc,
                 closed: false,
                 frame: Vec::new(),
@@ -323,6 +330,10 @@ impl MtProtoClient {
 
     pub fn auth_key(&self) -> Result<&AuthKey, ClientError> {
         self.engine.auth_key().ok_or(ClientError::Closed)
+    }
+
+    pub fn set_call_deadline(&mut self, deadline: Option<Duration>) {
+        self.call_deadline = deadline;
     }
 
     pub fn set_outbox_limit(&mut self, limit: usize) {
@@ -629,7 +640,13 @@ impl MtProtoClient {
         let mut reuse_id = false;
         let mut wait_only = false;
         let mut reconnected = false;
+        let started = Instant::now();
         loop {
+            if let Some(deadline) = self.call_deadline {
+                if started.elapsed() > deadline {
+                    return Err(ClientError::DeadlineExceeded);
+                }
+            }
             scheduler.begin_attempt();
             if let Some(duration) = pause.take() {
                 std::thread::sleep(duration);
@@ -816,6 +833,15 @@ impl MtProtoClient {
                 if resend {
                     break;
                 }
+            }
+            if resend && pause.is_none() {
+                let delay = scheduler.backoff();
+                if let Some(deadline) = self.call_deadline {
+                    if started.elapsed().saturating_add(delay) > deadline {
+                        return Err(ClientError::DeadlineExceeded);
+                    }
+                }
+                std::thread::sleep(delay);
             }
             if !resend && !wait_only {
                 continue;

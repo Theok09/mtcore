@@ -653,3 +653,41 @@ fn pooled_decoding_rejects_a_tampered_frame() {
             .is_err()
     );
 }
+
+#[test]
+fn a_rejected_frame_never_reaches_the_dispatcher() {
+    let auth_key = auth_key();
+    let mut encoder = ServerEncoder::new(0);
+    let frame = encoder.seal(0, &[1u8; 64]);
+
+    let mut wrong_key = frame.clone();
+    if let Some(byte) = wrong_key.first_mut() {
+        *byte ^= 0x01;
+    }
+    let mut wrong_mac = frame.clone();
+    if let Some(byte) = wrong_mac.get_mut(10) {
+        *byte ^= 0xff;
+    }
+    let mut truncated = frame.clone();
+    truncated.truncate(frame.len() - 8);
+
+    for (label, payload) in [
+        ("wrong key id", wrong_key),
+        ("wrong message key", wrong_mac),
+        ("truncated frame", truncated),
+    ] {
+        let mut session = Session::new(auth_key.clone(), SESSION_ID, SALT).expect("session");
+        let mut items = Vec::new();
+        assert!(
+            session.decode_into(&payload, &mut items).is_err(),
+            "{label} was accepted"
+        );
+        assert!(items.is_empty(), "{label} reached the dispatcher");
+        let mut items = Vec::new();
+        assert!(
+            session.decode_into(&[0u8; 4], &mut items).is_err(),
+            "{label} left the session usable for a short frame"
+        );
+        assert!(items.is_empty());
+    }
+}

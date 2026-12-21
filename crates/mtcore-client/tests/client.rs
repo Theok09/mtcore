@@ -1831,3 +1831,37 @@ fn queued_requests_share_one_container() {
     assert_eq!(total, 4);
     assert!(largest >= 2, "the batch held {largest} messages");
 }
+
+#[test]
+fn a_request_with_a_deadline_gives_up_without_unbounded_retries() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut server = mock_server(stream, 0x41, 12).handshake();
+        let mut seen = 0usize;
+        while let Some(messages) = server.expect_requests_ok() {
+            for message in messages {
+                if message.body.len() >= 4 && message.body[1..3] == [0xde, 0xad] {
+                    seen += 1;
+                }
+            }
+        }
+        seen
+    });
+    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_millis(150), 8))
+        .expect("connect");
+    client.set_call_deadline(Some(Duration::from_millis(400)));
+    let started = std::time::Instant::now();
+    match client.invoke(&[0xad, 0xde, 0xad, 0x02]) {
+        Err(ClientError::DeadlineExceeded) | Err(ClientError::Unconfirmed { .. }) => {}
+        other => panic!("expected the call to give up, got {other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the call took {elapsed:?}"
+    );
+    let copies = handle.join().expect("server");
+    assert!(copies <= 8, "the server saw {copies} copies");
+}

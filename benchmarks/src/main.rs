@@ -495,7 +495,7 @@ fn main() {
         for _ in 0..8 {
             let frames: Vec<Vec<u8>> = parallel_frames.clone();
             let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
-            let mut items = Vec::new();
+            let mut items: Vec<Incoming> = Vec::new();
             let start = Instant::now();
             let recycled = session
                 .decode_frames_pooled(&mut pool, frames, &mut items)
@@ -526,7 +526,7 @@ fn main() {
         for _ in 0..8 {
             let frames: Vec<Vec<u8>> = parallel_frames.clone();
             let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
-            let mut items = Vec::new();
+            let mut items: Vec<Incoming> = Vec::new();
             let start = Instant::now();
             recycled = session
                 .decode_frames_pooled(&mut pool, frames, &mut items)
@@ -651,26 +651,75 @@ fn main() {
         let mut pool = WorkerPool::new(8);
         measure_allocations("pooled decode 4KiB x64", 8, || {
             let frames = parallel_frames.clone();
-            let mut items = Vec::new();
+            let mut items: Vec<Incoming> = Vec::new();
             let recycled = session
                 .decode_frames_pooled(&mut pool, frames, &mut items)
                 .expect("pooled");
             std::hint::black_box((items.len(), recycled.len()));
         });
+        {
+            let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+            session.set_buffer_pool(Arc::new(mtcore_protocol::BufferPool::new(8 * 1024, 64)));
+            let mut pool = WorkerPool::new(8);
+            for _ in 0..4 {
+                let frames = parallel_frames.clone();
+                let mut items: Vec<Incoming> = Vec::new();
+                let _ = session
+                    .decode_frames_pooled(&mut pool, frames, &mut items)
+                    .expect("warm");
+            }
+            {
+                let mut single: Vec<Incoming> = Vec::new();
+                measure_allocations("decode, one frame serial", 64, || {
+                    single.clear();
+                    session
+                        .decode_into(&parallel_frames[0], &mut single)
+                        .expect("decode");
+                    std::hint::black_box(single.len());
+                });
+            }
+            measure_allocations("decode, frames cloned", 8, || {
+                let mut items: Vec<Incoming> = Vec::new();
+                let recycled = session
+                    .decode_frames_pooled(&mut pool, parallel_frames.clone(), &mut items)
+                    .expect("pooled");
+                std::hint::black_box((items.len(), recycled.len()));
+            });
+            let mut handover: Vec<Vec<u8>> = parallel_frames.clone();
+            let mut items: Vec<Incoming> = Vec::new();
+            measure_allocations("decode, buffers returned", 8, || {
+                items.clear();
+                let taken = std::mem::take(&mut handover);
+                let decoded = session
+                    .decode_frames_pooled(&mut pool, taken, &mut items)
+                    .expect("pooled");
+                handover = decoded;
+            });
+            let clone_count = {
+                let before = ALLOCATIONS.load(Ordering::Relaxed);
+                let frames = parallel_frames.clone();
+                let after = ALLOCATIONS.load(Ordering::Relaxed);
+                std::hint::black_box(frames.len());
+                after - before
+            };
+            println!("{:<30} {:>10} allocs", "frame clone per batch", clone_count);
+            pool.shutdown();
+        }
+
         let buffers = Arc::new(mtcore_protocol::BufferPool::new(8 * 1024, 64));
         let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
         session.set_buffer_pool(Arc::clone(&buffers));
         let mut pool = WorkerPool::new(8);
         for _ in 0..4 {
             let frames = parallel_frames.clone();
-            let mut items = Vec::new();
+            let mut items: Vec<Incoming> = Vec::new();
             let _ = session
                 .decode_frames_pooled(&mut pool, frames, &mut items)
                 .expect("warm pooled decode");
         }
         measure_allocations("pooled decode with buffers", 8, || {
             let frames = parallel_frames.clone();
-            let mut items = Vec::new();
+            let mut items: Vec<Incoming> = Vec::new();
             let recycled = session
                 .decode_frames_pooled(&mut pool, frames, &mut items)
                 .expect("pooled");
@@ -685,7 +734,7 @@ fn main() {
             let mut pool = WorkerPool::new(8);
             for _ in 0..4 {
                 let frames = parallel_frames.clone();
-                let mut items = Vec::new();
+                let mut items: Vec<Incoming> = Vec::new();
                 let _ = session
                     .decode_frames_pooled(&mut pool, frames, &mut items)
                     .expect("warm");
@@ -693,7 +742,7 @@ fn main() {
             let mut samples = Vec::with_capacity(8);
             for _ in 0..8 {
                 let frames = parallel_frames.clone();
-                let mut items = Vec::new();
+                let mut items: Vec<Incoming> = Vec::new();
                 let start = Instant::now();
                 let recycled = session
                     .decode_frames_pooled(&mut pool, frames, &mut items)
@@ -746,7 +795,7 @@ fn main() {
         }
         report("container 32 messages x120B", 64, start.elapsed());
         measure_allocations("container 32 messages x120B", 64, || {
-            let mut items = Vec::new();
+            let mut items: Vec<Incoming> = Vec::new();
             session.decode_into(&sealed, &mut items).expect("decode");
             std::hint::black_box(items.len());
         });
@@ -792,7 +841,7 @@ fn main() {
         for _ in 0..8 {
             let frames = small_frames.clone();
             let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
-            let mut items = Vec::new();
+            let mut items: Vec<Incoming> = Vec::new();
             let start = Instant::now();
             let recycled = session
                 .decode_frames_pooled(&mut pool, frames, &mut items)

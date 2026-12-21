@@ -5,15 +5,49 @@ pub struct RetryScheduler {
     max_attempts: u32,
     attempts: u32,
     clock_shift: i64,
+    seed: u64,
+    base: Duration,
+    ceiling: Duration,
 }
 
 impl RetryScheduler {
     pub fn new(max_attempts: u32) -> Self {
+        Self::with_backoff(
+            max_attempts,
+            Duration::from_millis(100),
+            Duration::from_secs(8),
+        )
+    }
+
+    pub fn with_backoff(max_attempts: u32, base: Duration, ceiling: Duration) -> Self {
         Self {
             max_attempts: max_attempts.max(1),
             attempts: 0,
             clock_shift: 0,
+            seed: 0x9e37_79b9_7f4a_7c15,
+            base,
+            ceiling,
         }
+    }
+
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = seed | 1;
+        self
+    }
+
+    pub fn backoff(&mut self) -> Duration {
+        let exponent = self.attempts.saturating_sub(1).min(16);
+        let window = self
+            .base
+            .saturating_mul(1u32 << exponent.min(16))
+            .min(self.ceiling);
+        self.seed = self
+            .seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let fraction = (self.seed >> 11) as f64 / (1u64 << 53) as f64;
+        let jittered = window.as_secs_f64() * (0.5 + 0.5 * fraction);
+        Duration::from_secs_f64(jittered.min(self.ceiling.as_secs_f64()))
     }
 
     pub fn begin_attempt(&mut self) {
@@ -124,5 +158,47 @@ mod tests {
         assert!(!flood.on_error(0));
         flood.clear();
         assert_eq!(flood.duration(), None);
+    }
+
+    #[test]
+    fn the_backoff_grows_and_stays_under_the_ceiling() {
+        let mut scheduler =
+            RetryScheduler::with_backoff(8, Duration::from_millis(100), Duration::from_millis(800))
+                .seed(7);
+        let mut previous = Duration::ZERO;
+        for _ in 0..8 {
+            scheduler.begin_attempt();
+            let delay = scheduler.backoff();
+            assert!(delay >= Duration::from_millis(50), "{delay:?}");
+            assert!(delay <= Duration::from_millis(800), "{delay:?}");
+            previous = delay;
+        }
+        assert!(previous <= Duration::from_millis(800));
+    }
+
+    #[test]
+    fn the_backoff_is_jittered() {
+        let mut first =
+            RetryScheduler::with_backoff(8, Duration::from_millis(100), Duration::from_secs(8))
+                .seed(11);
+        let mut second =
+            RetryScheduler::with_backoff(8, Duration::from_millis(100), Duration::from_secs(8))
+                .seed(29);
+        first.begin_attempt();
+        second.begin_attempt();
+        first.begin_attempt();
+        second.begin_attempt();
+        assert_ne!(first.backoff(), second.backoff());
+    }
+
+    #[test]
+    fn attempts_are_bounded() {
+        let mut scheduler =
+            RetryScheduler::with_backoff(3, Duration::from_millis(1), Duration::from_millis(4));
+        for _ in 0..3 {
+            assert!(scheduler.can_retry());
+            scheduler.begin_attempt();
+        }
+        assert!(!scheduler.can_retry());
     }
 }
