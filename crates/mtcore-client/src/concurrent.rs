@@ -34,6 +34,7 @@ struct Waiting {
 
 pub struct ConcurrentClient {
     commands: Option<Sender<Command>>,
+    anchor: Instant,
     call_deadline: Option<Duration>,
     capacity: Arc<AtomicUsize>,
     bytes: Arc<AtomicUsize>,
@@ -65,6 +66,7 @@ impl ConcurrentClient {
             return Err(ClientError::Unsupported);
         }
         client.set_read_timeout(READ_SLICE)?;
+        let anchor = client.clock().now();
         let (sender, receiver) = mpsc::channel();
         let capacity = Arc::new(AtomicUsize::new(0));
         let bytes = Arc::new(AtomicUsize::new(0));
@@ -84,6 +86,7 @@ impl ConcurrentClient {
             .map_err(|_| ClientError::Unsupported)?;
         Ok(Self {
             commands: Some(sender),
+            anchor,
             call_deadline,
             capacity,
             bytes,
@@ -127,7 +130,7 @@ impl ConcurrentClient {
             body,
             content_related,
             timeout,
-            cutoff: self.call_deadline.map(|limit| Instant::now() + limit),
+            cutoff: self.call_deadline.map(|limit| self.anchor + limit),
             reply,
             cancelled: Arc::clone(&cancelled),
         };
@@ -364,7 +367,7 @@ fn dispatch_batch(client: &mut MtProtoClient, state: &mut InFlight, batch: &mut 
                     message_id,
                     Waiting {
                         reply: command.reply.clone(),
-                        deadline: Instant::now() + command.timeout,
+                        deadline: client.clock().now() + command.timeout,
                         window: command.timeout,
                         cutoff: command.cutoff,
                         bytes: command.body.len(),
@@ -408,7 +411,7 @@ fn dispatch_one(client: &mut MtProtoClient, state: &mut InFlight, command: &Comm
         message_id,
         Waiting {
             reply: command.reply.clone(),
-            deadline: Instant::now() + command.timeout,
+            deadline: client.clock().now() + command.timeout,
             window: command.timeout,
             cutoff: command.cutoff,
             bytes,
@@ -534,7 +537,7 @@ fn settle(client: &mut MtProtoClient, state: &mut InFlight, message_id: i64, out
 }
 
 fn expire(client: &mut MtProtoClient, state: &mut InFlight) {
-    let now = Instant::now();
+    let now = client.clock().now();
     let expired: Vec<i64> = state
         .waiting
         .iter()
@@ -543,7 +546,10 @@ fn expire(client: &mut MtProtoClient, state: &mut InFlight) {
         .collect();
     for id in expired {
         if let Some(entry) = state.waiting.get(&id) {
-            if entry.cutoff.is_some_and(|cutoff| Instant::now() >= cutoff) {
+            if entry
+                .cutoff
+                .is_some_and(|cutoff| client.clock().now() >= cutoff)
+            {
                 finish(
                     client,
                     state,
@@ -557,7 +563,7 @@ fn expire(client: &mut MtProtoClient, state: &mut InFlight) {
         match recovered {
             Ok(crate::client::Recovery::Wait) => {
                 if let Some(entry) = state.waiting.get_mut(&id) {
-                    let next = Instant::now() + entry.window;
+                    let next = client.clock().now() + entry.window;
                     entry.deadline = entry.cutoff.map_or(next, |cutoff| next.min(cutoff));
                 }
             }

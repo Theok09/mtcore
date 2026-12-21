@@ -2,6 +2,7 @@
 
 mod binding;
 pub mod client;
+pub mod clock;
 mod concurrent;
 pub mod config;
 pub mod dc;
@@ -15,6 +16,7 @@ mod updates;
 
 pub use binding::{BindError, BindRequest, build_bind_request};
 pub use client::{ClientError, MtProtoClient};
+pub use clock::{Clock, SystemClock, VirtualClock};
 pub use concurrent::{ConcurrentClient, Pending};
 pub use config::{ClientConfig, ResumeState};
 pub use dc::{Config, ConfigError, DcOption, parse_config, parse_dc_options};

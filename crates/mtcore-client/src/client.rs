@@ -17,7 +17,7 @@ use mtcore_protocol::{
 use mtcore_protocol::{Engine as ProtocolEngine, EngineError};
 use mtcore_schema::Schema;
 use mtcore_storage::{StoredSession, seal};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PING: u32 = 0x7abe_77ec;
 const GET_CONFIG: u32 = mtcore_protocol::generated::ids::HELP_GET_CONFIG;
@@ -159,6 +159,7 @@ impl From<EngineError> for ClientError {
 
 pub struct MtProtoClient {
     transport: Box<dyn mtcore_network::Link>,
+    clock: crate::clock::SharedClock,
     config: ClientConfig,
     engine: ProtocolEngine,
     server_time: i32,
@@ -172,6 +173,7 @@ pub struct MtProtoClient {
     closed: bool,
     frame: Vec<u8>,
     incoming: Vec<Incoming>,
+    deferred: Vec<Incoming>,
 }
 
 fn unix_time() -> i64 {
@@ -206,6 +208,7 @@ impl MtProtoClient {
                 engine.resume(resume.auth_key.clone(), resume.session)?;
                 return Ok(Self {
                     transport,
+                    clock: crate::clock::system(),
                     config: config.clone(),
                     engine,
                     server_time: resume.server_time,
@@ -220,6 +223,7 @@ impl MtProtoClient {
                     closed: false,
                     frame: Vec::new(),
                     incoming: Vec::new(),
+                    deferred: Vec::new(),
                 });
             }
             match begin_and_accept(&mut engine, &mut transport, mode, clock, &mut random) {
@@ -248,6 +252,7 @@ impl MtProtoClient {
             let clock_offset = i64::from(server_time) - clock;
             return Ok(Self {
                 transport,
+                clock: crate::clock::system(),
                 config: config.clone(),
                 engine,
                 server_time,
@@ -262,6 +267,7 @@ impl MtProtoClient {
                 closed: false,
                 frame: Vec::new(),
                 incoming: Vec::new(),
+                deferred: Vec::new(),
             });
         }
     }
@@ -276,6 +282,15 @@ impl MtProtoClient {
 
     pub fn dc(&self) -> i32 {
         self.dc
+    }
+
+    #[doc(hidden)]
+    pub fn swap_clock(&mut self, clock: crate::clock::SharedClock) {
+        self.clock = clock;
+    }
+
+    pub fn clock(&self) -> &crate::clock::SharedClock {
+        &self.clock
     }
 
     #[doc(hidden)]
@@ -433,6 +448,10 @@ impl MtProtoClient {
                             statuses,
                         });
                     }
+                    other @ (Incoming::RpcResult { .. }
+                    | Incoming::RpcError { .. }
+                    | Incoming::Update { .. }
+                    | Incoming::Unsupported { .. }) => self.deferred.push(other),
                     other => self.dispatch_service(other)?,
                 }
             }
@@ -664,7 +683,7 @@ impl MtProtoClient {
         let mut reuse_id = false;
         let mut wait_only = false;
         let mut reconnected = false;
-        let started = Instant::now();
+        let started = self.clock.now();
         loop {
             if let Some(deadline) = self.call_deadline {
                 if started.elapsed() > deadline {
@@ -673,7 +692,7 @@ impl MtProtoClient {
             }
             scheduler.begin_attempt();
             if let Some(duration) = pause.take() {
-                std::thread::sleep(duration);
+                self.clock.sleep(duration);
             }
             if wait_only {
                 wait_only = false;
@@ -865,7 +884,7 @@ impl MtProtoClient {
                         return Err(ClientError::DeadlineExceeded);
                     }
                 }
-                std::thread::sleep(delay);
+                self.clock.sleep(delay);
             }
             if !resend && !wait_only {
                 continue;
@@ -1138,7 +1157,13 @@ impl MtProtoClient {
     }
 
     fn take_incoming(&mut self) -> Vec<Incoming> {
-        std::mem::take(&mut self.incoming)
+        let mut buffer = std::mem::take(&mut self.incoming);
+        if !self.deferred.is_empty() {
+            let mut deferred = std::mem::take(&mut self.deferred);
+            deferred.append(&mut buffer);
+            return deferred;
+        }
+        buffer
     }
 
     fn restore_incoming(&mut self, mut buffer: Vec<Incoming>) {

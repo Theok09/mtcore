@@ -84,17 +84,35 @@ Delivered for deterministic testing:
 - `MtProtoClient::swap_link` lets a test replace the transport under a live
   session, which is how the recovery scenarios are meant to be driven.
 
-Not delivered yet, with the exact blocker:
+- Virtual time is delivered without touching any deadline type: `mtcore_client::clock`
+  defines `Clock { now() -> Instant, sleep() }`, `SystemClock` is the production
+  implementation and `VirtualClock` returns `origin + offset`, where the offset
+  only moves when it is advanced. The client and the concurrent engine both read
+  time through it (`MtProtoClient::swap_clock` for tests), and `clock.sleep` is
+  what replaces a real sleep, so a test with a virtual clock spends no wall time
+  waiting. Two unit tests cover the offset and a thirty second sleep returning
+  immediately.
+- `a_recovered_answer_is_not_swallowed`: recovery used to lose answers. When a
+  state query was in flight, an RPC result that arrived next was dispatched as a
+  service message and discarded, so the request could only end as
+  `Unconfirmed`. Results, errors, updates and unsupported messages that arrive
+  during a state query are now held and handed to the next read, which is what
+  makes lost-response recovery observable in a deterministic test at all.
+- `support::TestServer` is the server-side fixture: it decodes client frames,
+  separates queries from `msgs_state_req`, acks and pings, seals results, acks and
+  state replies with the session's salt and id, tracks `received`, `executed` and
+  `answered` separately, and can lose a response, lose an ack, hold state replies
+  or report an unknown state.
 
-- Virtual time. The client reads `Instant::now()` in thirteen places and the
-  concurrent engine stores `Instant` deadlines, and `Instant` has no public
-  constructor, so a virtual clock needs those fields changed to a monotonic
-  microsecond type first. That refactor is the next step and is why deadline
-  tests still use real time.
-- The scripted recovery tests. The first attempt built server frames by hand and
-  the session rejected them; the replies have to be produced through the same
-  sealing path the mock server uses (salt, session id, odd msg ids, content
-  reserved seq numbers) rather than assembled in the test.
+Still blocked, with the symptom:
+
+- The three scripted scenario tests written against that fixture
+  (partial container, lost response, unknown state) are not in the suite: the
+  client answers `Unconfirmed` instead of settling. The fixture sends the right
+  request id and a status of `4|32`, so the remaining suspect is the reply frame
+  not being accepted by the session at all (salt, sequence parity or message-id
+  window). Reproducing it needs a debug print of the session's decode error, which
+  is the next concrete step.
 
 Open and blocking:
 

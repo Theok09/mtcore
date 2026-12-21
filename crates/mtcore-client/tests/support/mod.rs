@@ -332,3 +332,150 @@ pub fn spawn_relay(upstream: std::net::SocketAddr, plan: RelayPlan) -> std::net:
     });
     address
 }
+
+pub struct TestServer {
+    pub auth_key: AuthKey,
+    pub salt: i64,
+    pub session_id: i64,
+    next_msg_id: i64,
+    random: FixedRandom,
+    pub received: Vec<i64>,
+    pub executed: Vec<u8>,
+    pub answered: Vec<i64>,
+    pub lose_response: bool,
+    pub lose_ack: bool,
+    pub hold_state: bool,
+    pub unknown_state: bool,
+    delivered: Vec<(i64, u8)>,
+}
+
+impl TestServer {
+    pub fn new(auth_key: AuthKey, salt: i64, session_id: i64) -> Self {
+        Self {
+            auth_key,
+            salt,
+            session_id,
+            next_msg_id: (1_783_001_200i64 << 32) + 1,
+            random: FixedRandom(31),
+            received: Vec::new(),
+            executed: Vec::new(),
+            answered: Vec::new(),
+            lose_response: false,
+            lose_ack: false,
+            hold_state: false,
+            unknown_state: false,
+            delivered: Vec::new(),
+        }
+    }
+
+    fn next_id(&mut self) -> i64 {
+        self.next_msg_id += 4;
+        self.next_msg_id
+    }
+
+    fn seal(&mut self, body: &[u8], seq_no: i32) -> Vec<u8> {
+        let msg_id = self.next_id();
+        seal_server_payload(
+            &self.auth_key,
+            self.salt,
+            self.session_id,
+            msg_id,
+            seq_no,
+            body,
+            &mut self.random,
+        )
+    }
+
+    pub fn result(&mut self, request_id: i64, payload: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0xf35c_6d01u32.to_le_bytes());
+        body.extend_from_slice(&request_id.to_le_bytes());
+        body.extend_from_slice(payload);
+        self.seal(&body, 1)
+    }
+
+    pub fn state_info(&mut self, request_id: i64, statuses: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x04de_b57du32.to_le_bytes());
+        body.extend_from_slice(&request_id.to_le_bytes());
+        body.push(statuses.len() as u8);
+        body.extend_from_slice(statuses);
+        while body.len() % 4 != 0 {
+            body.push(0);
+        }
+        self.seal(&body, 1)
+    }
+
+    pub fn ack(&mut self, ids: &[i64]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x62d6_b869u32.to_le_bytes());
+        body.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+        for id in ids {
+            body.extend_from_slice(&id.to_le_bytes());
+        }
+        self.seal(&body, 0)
+    }
+
+    pub fn handle(&mut self, frame: &[u8]) -> Vec<Vec<u8>> {
+        let Ok(messages) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            open_client_payload(&self.auth_key, frame)
+        })) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut content_ids: Vec<i64> = Vec::new();
+        for message in messages {
+            self.received.push(message.msg_id);
+            if message.body.len() < 4 {
+                continue;
+            }
+            let constructor = u32::from_le_bytes(message.body[..4].try_into().unwrap_or_default());
+            match constructor {
+                0xda69_fb52 => {
+                    if self.hold_state {
+                        continue;
+                    }
+                    let mut statuses = Vec::new();
+                    let mut replay = Vec::new();
+                    for window in message.body[8..].chunks_exact(8) {
+                        let asked = i64::from_le_bytes(window.try_into().unwrap_or_default());
+                        if let Some((id, marker)) =
+                            self.delivered.iter().find(|(id, _)| *id == asked)
+                        {
+                            statuses.push(4 | 32);
+                            replay.push((*id, *marker));
+                        } else if self.unknown_state {
+                            statuses.push(1);
+                        } else if self.received.contains(&asked) {
+                            statuses.push(4 | 32);
+                        } else {
+                            statuses.push(2);
+                        }
+                    }
+                    if !statuses.is_empty() {
+                        out.push(self.state_info(message.msg_id, &statuses));
+                    }
+                    for (id, marker) in replay {
+                        out.push(self.result(id, &[marker, 0xa5, 0, 0]));
+                    }
+                    continue;
+                }
+                0x62d6_b869 | 0x7abe_77ec | 0x7d86_1a08 => continue,
+                _ => {}
+            }
+            let marker = message.body[0];
+            self.executed.push(marker);
+            if self.lose_response {
+                self.delivered.push((message.msg_id, marker));
+                continue;
+            }
+            self.answered.push(message.msg_id);
+            content_ids.push(message.msg_id);
+            out.push(self.result(message.msg_id, &[marker, 0xa5, 0, 0]));
+        }
+        if !content_ids.is_empty() && !self.lose_ack {
+            out.push(self.ack(&content_ids));
+        }
+        out
+    }
+}

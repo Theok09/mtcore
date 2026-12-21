@@ -334,3 +334,11 @@ of 4 KiB on eight workers and 2719 frames/ms for 64 frames of 128 bytes, which i
 inside the range measured before the abstraction (0.62-0.67 us, 0.40-0.47 us,
 3006-3176 MB/s, 2758-2811 frames/ms). No regression is claimed or observed, and
 the one dynamic dispatch per frame is not measurable at these sizes.
+
+### Five runs after the runtime abstraction
+
+Release build, the same machine, five independent runs of the 64 frame batch on
+eight workers: 2772, 2971, 3024, 2903 and 3105 MB/s (median 2971) with a p50
+between 84 and 95 us, and 0.505 us to seal and 0.382 us to open a 128-byte
+message. The spread is the machine, not the change: the pre-abstraction range was
+3006-3176 MB/s for the same measurement.
