@@ -201,7 +201,7 @@ impl Session {
             future_salts: Vec::new(),
             scratch: Vec::new(),
             time_hint: 0,
-            seen: VecDeque::with_capacity(REPLAY_WINDOW),
+            seen: VecDeque::new(),
             decompressed_limit: DEFAULT_DECOMPRESSED_LIMIT,
         })
     }
