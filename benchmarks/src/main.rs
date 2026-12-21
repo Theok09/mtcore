@@ -1,6 +1,7 @@
 use mtcore_crypto::RandomSource;
 use mtcore_crypto::{SeededRandom, ige_decrypt, ige_encrypt, sha256, sha256_pair};
 use mtcore_framing::{Decode, Decoder, Encoder, Transport};
+use mtcore_protocol::parallel::WorkerPool;
 use mtcore_protocol::{AuthKey, Incoming, Session};
 use mtcore_schema::Schema;
 use mtcore_tl::{TlReader, TlWriter};
@@ -483,6 +484,32 @@ fn main() {
         std::hint::black_box(items.len());
     }
 
+    {
+        let mut pool = WorkerPool::new(4);
+        let mut samples = Vec::with_capacity(8);
+        let mut recycled = Vec::new();
+        for _ in 0..8 {
+            let frames: Vec<Vec<u8>> = parallel_frames.clone();
+            let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+            let mut items = Vec::new();
+            let start = Instant::now();
+            recycled = session
+                .decode_frames_pooled(&mut pool, frames, &mut items)
+                .expect("pooled decode");
+            samples.push(start.elapsed());
+            std::hint::black_box(items.len());
+        }
+        samples.sort();
+        let total: f64 = samples.iter().map(|sample| sample.as_secs_f64()).sum();
+        println!(
+            "{:<30} {:>10.1} MB/s p50 {:>7.1} us",
+            "frames pooled 4 workers",
+            (parallel_frames.len() as f64 * 4096.0) / (total / samples.len() as f64) / 1e6,
+            samples[samples.len() / 2].as_secs_f64() * 1e6
+        );
+        std::hint::black_box(recycled);
+    }
+
     let small_frames: Vec<Vec<u8>> = (0..64)
         .map(|index| {
             server_seal(
@@ -517,6 +544,29 @@ fn main() {
         64.0 / start.elapsed().as_secs_f64() / 1e3
     );
     std::hint::black_box(small_items.len());
+    {
+        let mut pool = WorkerPool::new(4);
+        let mut samples = Vec::with_capacity(8);
+        for _ in 0..8 {
+            let frames = small_frames.clone();
+            let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+            let mut items = Vec::new();
+            let start = Instant::now();
+            let recycled = session
+                .decode_frames_pooled(&mut pool, frames, &mut items)
+                .expect("pooled");
+            samples.push(start.elapsed());
+            std::hint::black_box((items.len(), recycled.len()));
+        }
+        samples.sort();
+        let total: f64 = samples.iter().map(|sample| sample.as_secs_f64()).sum();
+        println!(
+            "{:<30} {:>10.1} frames/ms p50 {:>7.1} us",
+            "frames pooled 4 workers 128B",
+            64.0 * samples.len() as f64 / total / 1e3,
+            samples[samples.len() / 2].as_secs_f64() * 1e6
+        );
+    }
 
     let mut bare_session = Session::new(auth_key.clone(), 7, 11).expect("session");
     bare_session.set_outbox_limit(0);

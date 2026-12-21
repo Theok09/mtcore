@@ -1,6 +1,7 @@
 mod support;
 
 use mtcore_crypto::{ige_decrypt, ige_encrypt, sha256};
+use mtcore_protocol::parallel::WorkerPool;
 use mtcore_protocol::{AuthKey, Incoming, Message, Session, SessionError, SessionState};
 use support::hex;
 
@@ -601,6 +602,53 @@ fn parallel_decoding_rejects_a_tampered_frame() {
     assert!(
         session
             .decode_frames_parallel(&borrowed, 2, &mut items)
+            .is_err()
+    );
+}
+
+#[test]
+fn pooled_decoding_matches_serial_decoding() {
+    let auth_key = auth_key();
+    let mut encoder = ServerEncoder::new(0);
+    let frames: Vec<Vec<u8>> = (0..48)
+        .map(|index| encoder.seal(0, &[index as u8; 2048]))
+        .collect();
+    let borrowed: Vec<&[u8]> = frames.iter().map(|frame| frame.as_slice()).collect();
+    let mut serial = Session::new(auth_key.clone(), SESSION_ID, SALT).expect("serial");
+    let mut serial_items = Vec::new();
+    for frame in &borrowed {
+        let mut items = Vec::new();
+        serial.decode_into(frame, &mut items).expect("decode");
+        serial_items.extend(items);
+    }
+    let mut pool = WorkerPool::new(4);
+    let mut pooled = Session::new(auth_key, SESSION_ID, SALT).expect("pooled");
+    let mut pooled_items = Vec::new();
+    let recycled = pooled
+        .decode_frames_pooled(&mut pool, frames, &mut pooled_items)
+        .expect("pooled decode");
+    assert_eq!(recycled.len(), 48);
+    assert_eq!(pooled_items, serial_items);
+}
+
+#[test]
+fn pooled_decoding_rejects_a_tampered_frame() {
+    let auth_key = auth_key();
+    let mut encoder = ServerEncoder::new(0);
+    let mut frames: Vec<Vec<u8>> = (0..16)
+        .map(|index| encoder.seal(0, &[index as u8; 2048]))
+        .collect();
+    if let Some(first) = frames.first_mut() {
+        if let Some(byte) = first.get_mut(80) {
+            *byte ^= 0xff;
+        }
+    }
+    let mut pool = WorkerPool::new(4);
+    let mut session = Session::new(auth_key, SESSION_ID, SALT).expect("session");
+    let mut items = Vec::new();
+    assert!(
+        session
+            .decode_frames_pooled(&mut pool, frames, &mut items)
             .is_err()
     );
 }

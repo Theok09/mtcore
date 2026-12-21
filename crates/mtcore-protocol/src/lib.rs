@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod generated;
+pub mod parallel;
 
 mod ack;
 mod auth;

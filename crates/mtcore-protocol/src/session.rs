@@ -19,6 +19,8 @@ use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::parallel::{WorkerPool, plan_workers};
+
 const SERVER_TO_CLIENT_OFFSET: usize = 8;
 const OUTBOX_LIMIT: usize = 64;
 const FUTURE_SALT_LIMIT: usize = 32;
@@ -684,6 +686,88 @@ impl Session {
             self.apply_plaintext(plaintext, incoming)?;
         }
         Ok(())
+    }
+
+    pub fn decode_frames_pooled(
+        &mut self,
+        pool: &mut WorkerPool,
+        mut frames: Vec<Vec<u8>>,
+        incoming: &mut Vec<Incoming>,
+    ) -> Result<Vec<Vec<u8>>, SessionError> {
+        incoming.clear();
+        let sizes: Vec<usize> = frames.iter().map(|frame| frame.len()).collect();
+        let workers = plan_workers(&sizes, pool.workers());
+        if workers <= 1 || frames.len() < 2 {
+            for frame in &frames {
+                let mut items = Vec::new();
+                self.decode_into(frame, &mut items)?;
+                incoming.append(&mut items);
+            }
+            return Ok(frames);
+        }
+        let chunk = frames.len().div_ceil(workers);
+        let mut chunks: Vec<Vec<Vec<u8>>> = frames
+            .chunks_mut(chunk)
+            .map(|slice| slice.iter_mut().map(std::mem::take).collect())
+            .collect();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut dispatched = 0;
+        for (index, chunk) in chunks.drain(..).enumerate() {
+            let auth_key = Arc::clone(&self.auth_key);
+            let channel = sender.clone();
+            let submitted = pool.submit(Box::new(move || {
+                let mut plaintexts = Vec::with_capacity(chunk.len());
+                let mut failure = None;
+                for frame in &chunk {
+                    let mut plaintext = Vec::new();
+                    if let Err(error) = open_frame(&auth_key, frame, &mut plaintext) {
+                        failure = Some(error);
+                        break;
+                    }
+                    plaintexts.push(plaintext);
+                }
+                let _ = channel.send((index, chunk, failure.map_or(Ok(plaintexts), Err)));
+            }));
+            if !submitted {
+                return Err(SessionError::Truncated);
+            }
+            dispatched += 1;
+        }
+        drop(sender);
+        let mut results: Vec<Option<Vec<Vec<u8>>>> = (0..dispatched).map(|_| None).collect();
+        let mut failure = None;
+        let mut recycled = Vec::new();
+        for _ in 0..dispatched {
+            let Ok((index, chunk, outcome)) = receiver.recv() else {
+                break;
+            };
+            match outcome {
+                Ok(plaintexts) => {
+                    recycled.extend(chunk);
+                    if let Some(slot) = results.get_mut(index) {
+                        *slot = Some(plaintexts);
+                    }
+                }
+                Err(error) => {
+                    recycled.extend(chunk);
+                    if failure.is_none() {
+                        failure = Some(error);
+                    }
+                }
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        for slot in results {
+            let Some(plaintexts) = slot else {
+                return Err(SessionError::Truncated);
+            };
+            for plaintext in plaintexts {
+                self.apply_plaintext(&plaintext, incoming)?;
+            }
+        }
+        Ok(recycled)
     }
 
     fn apply_plaintext(
