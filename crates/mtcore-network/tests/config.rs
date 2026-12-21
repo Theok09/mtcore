@@ -1,73 +1,17 @@
 use mtcore_network::{ConfigError, DcOption, parse_config, parse_dc_options};
-use mtcore_schema::{FieldType, Schema, Value};
-
-fn write_padded(output: &mut Vec<u8>, value: &[u8]) {
-    output.push(value.len() as u8);
-    output.extend_from_slice(value);
-    while output.len() % 4 != 0 {
-        output.push(0);
-    }
-}
-
-fn conditional_bits(schema: &Schema, name: &str, field: &str) -> i32 {
-    let constructor = schema.resolve(name).expect("constructor");
-    let mut bits = 0i32;
-    for param in &constructor.params {
-        if let Some(condition) = &param.condition
-            && condition.field == field
-        {
-            bits |= 1i32.wrapping_shl(u32::from(condition.bit));
-        }
-    }
-    bits
-}
-
-fn encode(schema: &Schema, name: &str, depth: usize, overrides: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    assert!(depth <= 8);
-    let constructor = schema.resolve(name).expect("constructor");
-    let mut output = Vec::new();
-    output.extend_from_slice(&constructor.id.to_le_bytes());
-    for param in &constructor.params {
-        if let Some((_, bytes)) = overrides.iter().find(|(field, _)| *field == param.name) {
-            output.extend_from_slice(bytes);
-            continue;
-        }
-        if param.is_flags {
-            let bits = conditional_bits(schema, name, &param.name);
-            output.extend_from_slice(&bits.to_le_bytes());
-            continue;
-        }
-        match &param.field_type {
-            FieldType::Int => output.extend_from_slice(&7i32.to_le_bytes()),
-            FieldType::Long => output.extend_from_slice(&11i64.to_le_bytes()),
-            FieldType::Int128 => output.extend_from_slice(&[1u8; 16]),
-            FieldType::Int256 => output.extend_from_slice(&[2u8; 32]),
-            FieldType::Double => output.extend_from_slice(&1.5f64.to_bits().to_le_bytes()),
-            FieldType::String => write_padded(&mut output, b"fixture"),
-            FieldType::Bytes => write_padded(&mut output, b"raw"),
-            FieldType::Bool => output.extend_from_slice(&0x9972_75b5u32.to_le_bytes()),
-            FieldType::True => {}
-            FieldType::Object => {
-                output.extend_from_slice(&encode(schema, "messageEmpty", depth + 1, &[]))
-            }
-            FieldType::Vector(_) => {
-                output.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
-                output.extend_from_slice(&0u32.to_le_bytes());
-            }
-            FieldType::Named(other) => {
-                output.extend_from_slice(&encode(schema, other, depth + 1, &[]));
-            }
-        }
-    }
-    output
-}
+use mtcore_schema::Value;
+use mtcore_schema::fixture::encode_fixture_with;
 
 fn dc_option(id: i32, ip: &str, port: i32, flags: i32) -> Vec<u8> {
     let mut output = Vec::new();
     output.extend_from_slice(&0x18b7_a10du32.to_le_bytes());
     output.extend_from_slice(&flags.to_le_bytes());
     output.extend_from_slice(&id.to_le_bytes());
-    write_padded(&mut output, ip.as_bytes());
+    output.push(ip.len() as u8);
+    output.extend_from_slice(ip.as_bytes());
+    while output.len() % 4 != 0 {
+        output.push(0);
+    }
     output.extend_from_slice(&port.to_le_bytes());
     output
 }
@@ -99,24 +43,28 @@ fn parses_dc_options_from_a_config_vector() {
 
 #[test]
 fn parses_a_full_config_body() {
-    let schema = Schema::embedded().expect("schema");
+    let schema = mtcore_schema::Schema::embedded().expect("schema");
     let options = dc_options(&[
         dc_option(2, "149.154.167.40", 443, 0),
         dc_option(2, "149.154.167.41", 443, 0b10),
         dc_option(3, "149.154.175.50", 443, 0b1000),
     ]);
-    let body = encode(
+    let date = 1_783_000_000i32.to_le_bytes();
+    let expires = 1_783_003_600i32.to_le_bytes();
+    let this_dc = 2i32.to_le_bytes();
+    let webfile = 4i32.to_le_bytes();
+    let body = encode_fixture_with(
         schema,
         "config",
-        0,
         &[
-            ("date", 1_783_000_000i32.to_le_bytes().to_vec()),
-            ("expires", 1_783_003_600i32.to_le_bytes().to_vec()),
-            ("this_dc", 2i32.to_le_bytes().to_vec()),
-            ("webfile_dc_id", 4i32.to_le_bytes().to_vec()),
-            ("dc_options", options),
+            ("date", &date),
+            ("expires", &expires),
+            ("this_dc", &this_dc),
+            ("webfile_dc_id", &webfile),
+            ("dc_options", &options),
         ],
-    );
+    )
+    .expect("config fixture");
     let config = parse_config(&body).expect("config");
     assert_eq!(config.date, 1_783_000_000);
     assert_eq!(config.expires, 1_783_003_600);

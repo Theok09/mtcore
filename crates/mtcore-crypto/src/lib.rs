@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod base64;
+mod chacha;
 mod ctr;
 mod hash;
 mod hmac;
@@ -10,8 +11,9 @@ mod numbers;
 mod random;
 mod srp;
 
+pub use chacha::SeededRandom;
 pub use ctr::AesCtr;
-pub use hash::{sha1, sha256, sha512};
+pub use hash::{sha1, sha256, sha256_pair, sha512};
 pub use hmac::{hmac_sha256, hmac_sha512, pbkdf2_sha512};
 pub use ige::{ige_decrypt, ige_encrypt};
 pub use key::RsaPublicKey;

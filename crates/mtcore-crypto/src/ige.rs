@@ -6,29 +6,37 @@ fn cipher(key: &[u8; 32]) -> Aes256 {
     Aes256::new(key.into())
 }
 
+fn words(block: &[u8]) -> (u64, u64) {
+    let low = u64::from_le_bytes(block[..8].try_into().unwrap_or_default());
+    let high = u64::from_le_bytes(block[8..].try_into().unwrap_or_default());
+    (low, high)
+}
+
+fn write_words(block: &mut [u8], low: u64, high: u64) {
+    block[..8].copy_from_slice(&low.to_le_bytes());
+    block[8..].copy_from_slice(&high.to_le_bytes());
+}
+
 pub fn ige_encrypt(key: &[u8; 32], iv: &[u8; 32], data: &mut [u8]) -> Result<(), CryptoError> {
     if data.is_empty() || data.len() % 16 != 0 {
         return Err(CryptoError::InvalidLength);
     }
     let cipher = cipher(key);
-    let mut previous_ciphertext = [0u8; 16];
-    previous_ciphertext.copy_from_slice(&iv[..16]);
-    let mut previous_plaintext = [0u8; 16];
-    previous_plaintext.copy_from_slice(&iv[16..]);
+    let (mut previous_low, mut previous_high) = words(&iv[..16]);
+    let (mut plain_low, mut plain_high) = words(&iv[16..]);
     for chunk in data.chunks_exact_mut(16) {
-        let mut plaintext = [0u8; 16];
-        plaintext.copy_from_slice(chunk);
-        let mut block = [0u8; 16];
-        for index in 0..16 {
-            block[index] = plaintext[index] ^ previous_ciphertext[index];
-        }
-        let mut encrypted = aes::Block::from(block);
-        cipher.encrypt_block(&mut encrypted);
-        for index in 0..16 {
-            chunk[index] = encrypted[index] ^ previous_plaintext[index];
-        }
-        previous_ciphertext.copy_from_slice(chunk);
-        previous_plaintext = plaintext;
+        let (low, high) = words(chunk);
+        let mut block = aes::Block::default();
+        write_words(&mut block, low ^ previous_low, high ^ previous_high);
+        cipher.encrypt_block(&mut block);
+        let (cipher_low, cipher_high) = words(&block);
+        let out_low = cipher_low ^ plain_low;
+        let out_high = cipher_high ^ plain_high;
+        write_words(chunk, out_low, out_high);
+        previous_low = out_low;
+        previous_high = out_high;
+        plain_low = low;
+        plain_high = high;
     }
     Ok(())
 }
@@ -38,24 +46,21 @@ pub fn ige_decrypt(key: &[u8; 32], iv: &[u8; 32], data: &mut [u8]) -> Result<(),
         return Err(CryptoError::InvalidLength);
     }
     let cipher = cipher(key);
-    let mut previous_ciphertext = [0u8; 16];
-    previous_ciphertext.copy_from_slice(&iv[..16]);
-    let mut previous_plaintext = [0u8; 16];
-    previous_plaintext.copy_from_slice(&iv[16..]);
+    let (mut previous_cipher_low, mut previous_cipher_high) = words(&iv[..16]);
+    let (mut plain_low, mut plain_high) = words(&iv[16..]);
     for chunk in data.chunks_exact_mut(16) {
-        let mut ciphertext = [0u8; 16];
-        ciphertext.copy_from_slice(chunk);
-        let mut block = [0u8; 16];
-        for index in 0..16 {
-            block[index] = ciphertext[index] ^ previous_plaintext[index];
-        }
-        let mut decrypted = aes::Block::from(block);
-        cipher.decrypt_block(&mut decrypted);
-        for index in 0..16 {
-            chunk[index] = decrypted[index] ^ previous_ciphertext[index];
-        }
-        previous_ciphertext = ciphertext;
-        previous_plaintext.copy_from_slice(chunk);
+        let (cipher_low, cipher_high) = words(chunk);
+        let mut block = aes::Block::default();
+        write_words(&mut block, cipher_low ^ plain_low, cipher_high ^ plain_high);
+        cipher.decrypt_block(&mut block);
+        let (low, high) = words(&block);
+        let out_low = low ^ previous_cipher_low;
+        let out_high = high ^ previous_cipher_high;
+        write_words(chunk, out_low, out_high);
+        previous_cipher_low = cipher_low;
+        previous_cipher_high = cipher_high;
+        plain_low = out_low;
+        plain_high = out_high;
     }
     Ok(())
 }

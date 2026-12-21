@@ -15,6 +15,10 @@ This workspace separates binary TL, transport framing, resource-limited bufferin
 - `mtcore-network` adds `mtcore-mtproto`, `mtcore-schema` and owns sockets, the system clock and blocking reads.
 - `mtcore-sim` depends on `mtcore-types`, `mtcore-protocol`, `mtcore-framing`, and `mtcore-buffer`. Core crates never depend on the simulator or the network adapter.
 
+## Build configuration
+
+`.cargo/config.toml` enables the `aes_armv8` configuration flag of the `aes` crate for `aarch64-apple-darwin` and the aarch64 Linux targets. The flag only compiles in the ARMv8 intrinsics path; the crate still checks for the extension at runtime and falls back to its portable backend when it is absent. Nothing else in the workspace depends on build flags, and an environment `RUSTFLAGS` takes precedence over the file, in which case AES falls back to the portable backend and stays correct but slower.
+
 ## TL codec
 
 `TlReader` borrows its input. `read_bytes` and `read_str` return slices tied to the input lifetime, and `read_raw` copies an unparsed body verbatim so a schema-driven decoder can work on it. `TlReader` itself carries no schema.

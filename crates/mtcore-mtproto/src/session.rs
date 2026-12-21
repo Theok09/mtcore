@@ -9,7 +9,7 @@ use crate::{
     AUTH_KEY_ID_BYTES, MAX_CONTAINER_MESSAGES, MAX_PADDING_BYTES, MESSAGE_KEY_BYTES,
     MIN_PADDING_BYTES,
 };
-use mtcore_crypto::{CryptoError, RandomSource, ige_decrypt, ige_encrypt, sha256};
+use mtcore_crypto::{CryptoError, RandomSource, ige_decrypt, ige_encrypt, sha256, sha256_pair};
 use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
 use std::collections::VecDeque;
 
@@ -467,10 +467,7 @@ impl Session {
         let start = plaintext.len();
         plaintext.resize(start + padding, 0);
         random.fill(&mut plaintext[start..])?;
-        let mut key_input = Vec::with_capacity(32 + plaintext.len());
-        key_input.extend_from_slice(&self.auth_key.as_bytes()[88..120]);
-        key_input.extend_from_slice(&plaintext);
-        let digest = sha256(&key_input);
+        let digest = sha256_pair(&self.auth_key.as_bytes()[88..120], &plaintext);
         let msg_key: [u8; MESSAGE_KEY_BYTES] = digest[8..24].try_into().unwrap_or_default();
         let (aes_key, aes_iv) = message_keys(&self.auth_key, &msg_key, 0);
         ige_encrypt(&aes_key, &aes_iv, &mut plaintext)?;
@@ -499,12 +496,10 @@ impl Session {
         }
         let (aes_key, aes_iv) = message_keys(&self.auth_key, msg_key, SERVER_TO_CLIENT_OFFSET);
         ige_decrypt(&aes_key, &aes_iv, &mut plaintext)?;
-        let mut key_input = Vec::with_capacity(32 + plaintext.len());
-        key_input.extend_from_slice(
+        let digest = sha256_pair(
             &self.auth_key.as_bytes()[88 + SERVER_TO_CLIENT_OFFSET..120 + SERVER_TO_CLIENT_OFFSET],
+            &plaintext,
         );
-        key_input.extend_from_slice(&plaintext);
-        let digest = sha256(&key_input);
         if digest[8..24] != *msg_key {
             return Err(SessionError::InvalidMessageKey);
         }

@@ -117,6 +117,18 @@ Decoding is bounded by `DecodeLimits` (nesting depth, vector item count, string 
 
 The vendored file is the API-layer export, so it contains `config`, `updates.*`, `auth.sendCode` and the rest of the query surface, but not the unencrypted handshake constructors (`resPQ`, `req_pq_multi`, `p_q_inner_data*`) or the unbound `auth.bindTempAuthKey`, which live in the separate MTProto-layer definition. Those remain hand-encoded in `mtcore-mtproto`, which is intentional: the handshake is written out byte for byte against the official sample and is not driven by the registry.
 
+## Performance
+
+Two changes dominate the cost of a message, and both are now measured rather than assumed.
+
+AES runs on the CPU's cryptography extensions where a runtime check allows it. The `aes` crate selects its portable bitsliced backend unless a `aes_armv8` configuration flag is set, so `.cargo/config.toml` passes `--cfg aes_armv8` for `aarch64-apple-darwin` and the aarch64 Linux targets. The crate still autodetects the extension at runtime on those platforms, so the binary runs on a CPU without it and falls back to the portable path; no `target-feature` is forced, because a forced feature would fault instead of falling back. Measured IGE over a 192-byte plaintext went from 7.9 microseconds for an encrypt plus a decrypt to 0.26, and throughput from 62 MB/s to about 2.2 GB/s.
+
+Message padding no longer spends a syscall per message. `mtcore_crypto::SeededRandom` is a ChaCha20 keystream seeded once from `SystemRandom`, verified against the RFC 8439 block vector, rekeying from `SHA256(key || counter)` when the 32-bit block counter wraps. `MtProtoClient` holds one and passes it to `Session::encode_single`, which previously filled the one-byte padding choice and the padding body with two separate `getrandom` calls. `SeededRandom` is a generator for padding and message keys only; the handshake and the session blob still draw from the system source.
+
+The same measurements drove two smaller changes: the message-key hash reads the 32-byte key slice and the plaintext through `sha256_pair` instead of copying both into a scratch vector, and the IGE loops XOR 64-bit words instead of individual bytes.
+
+`cargo run --release -p mtcore-mtproto --example session_throughput` reports the session cost and `cargo run --release -p mtcore-crypto --example throughput` reports the primitives. On an M-series laptop with the AES configuration above, a 128-byte body costs about 1.3 microseconds to seal and 1.2 to open, against 5.9 and 4.6 before. SHA-256 remains the dominant remaining cost at about 0.6 microseconds per message-key computation and stays on the soft backend: `sha2`'s aarch64 assembly path needs a compile-time `sha2` target feature, which would make the binary fault on CPUs without the extension.
+
 ## Transport obfuscation
 
 `mtcore_network::prepare` builds the 64-byte obfuscation header: random bytes with the transport tag at 56..60, the first 56 bytes masked with AES-256-CTR keyed by bytes 8..40 and 40..56, and the resulting wire header rejected if it resembles HTTP verbs, the plain transports or begins with `0xef`. Both directions derive their streams from the wire header, with the server-to-client direction keyed from the reversed header. `ObfuscatedStream` applies the stream to every read and write and `TcpTransport::connect_obfuscated` exposes it through `ClientConfig::obfuscate`.

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod fixture;
 pub mod json;
 
 use json::Json;

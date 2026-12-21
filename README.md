@@ -2,6 +2,10 @@
 
 An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake (permanent and temporary keys), encrypted sessions with service messages, RPC correlation, `gzip_packed`, resend on rejected messages, update-state plumbing, encrypted session persistence, TL builders for user login with two-factor SRP, and a provisional obfuscated transport, all driven over a native TCP adapter. A schema-aware decoder covers the API layer for data-center configuration and update differences; a complete Telegram client, live login and multi-DC reconnection are still not implemented. APIs and defaults are provisional.
 
+## Performance
+
+A 128-byte message costs about 1.3 microseconds to seal and 1.2 microseconds to open on an M-series laptop with hardware AES enabled (`.cargo/config.toml` sets the `aes_armv8` flag, which is runtime-detected). Reproduce with `cargo run --release -p mtcore-mtproto --example session_throughput`; details and earlier numbers are in [MTProto layers](specifications/mtproto-layers.md).
+
 ## Workspace
 
 - `mtcore-types`: shared `ResourceLimits` defaults and fields.

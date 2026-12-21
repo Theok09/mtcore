@@ -1,6 +1,6 @@
 use crate::config::{Config, ConfigError, parse_config};
 use crate::{NetworkError, TcpTransport};
-use mtcore_crypto::{CryptoError, RandomSource, RsaPublicKey, SystemRandom};
+use mtcore_crypto::{CryptoError, RandomSource, RsaPublicKey, SeededRandom, SystemRandom};
 use mtcore_framing::{Item, Transport};
 use mtcore_mtproto::{
     AuthKey, DifferenceSummary, Handshake, HandshakeError, HandshakeMode, Incoming, Outcome,
@@ -144,6 +144,7 @@ pub struct MtProtoClient {
     server_time: i32,
     clock_offset: i64,
     updates: VecDeque<Vec<u8>>,
+    random: SeededRandom,
     max_attempts: u32,
     dc: i32,
     mode: HandshakeMode,
@@ -188,6 +189,8 @@ impl MtProtoClient {
                 server_time: resume.server_time,
                 clock_offset: 0,
                 updates: VecDeque::new(),
+                random: SeededRandom::from_system()
+                    .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
                 max_attempts,
                 dc: resume.dc,
                 mode: HandshakeMode::Permanent,
@@ -252,6 +255,8 @@ impl MtProtoClient {
             server_time,
             clock_offset,
             updates: VecDeque::new(),
+            random: SeededRandom::from_system()
+                .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,
             max_attempts,
             dc: config.dc,
             mode: handshake.mode(),
@@ -421,10 +426,9 @@ impl MtProtoClient {
         let mut request = Vec::with_capacity(8);
         request.extend_from_slice(&0xb921_bd04u32.to_le_bytes());
         request.extend_from_slice(&count.to_le_bytes());
-        let mut random = SystemRandom::new();
         let (payload, request_id) =
             self.session
-                .encode_single(&request, true, self.now(), &mut random)?;
+                .encode_single(&request, true, self.now(), &mut self.random)?;
         self.transport.send(&payload, &[], false)?;
         loop {
             for incoming in self.read_incoming()? {
@@ -447,10 +451,9 @@ impl MtProtoClient {
         let mut attempt = 0u32;
         loop {
             attempt += 1;
-            let mut random = SystemRandom::new();
             let (payload, request_id) =
                 self.session
-                    .encode_single(body, content_related, self.now(), &mut random)?;
+                    .encode_single(body, content_related, self.now(), &mut self.random)?;
             self.transport.send(&payload, &[], false)?;
             let mut resend = false;
             loop {
