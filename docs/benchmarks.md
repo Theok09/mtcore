@@ -158,3 +158,20 @@ payload is no longer copied into the framing buffer. The padded and full
 transports keep the copying path because their framing has to add padding and a
 CRC, and the obfuscated stream concatenates its slices because its keystream is
 position dependent.
+
+### Worker-count policy
+
+The same 64 frames of 4 KiB decoded through a 32-thread pool under three
+policies, which is the CPU-aware scheduling experiment this machine allows:
+
+| policy | throughput | p50 |
+| --- | ---: | ---: |
+| at most 4 workers (the performance cores) | 2860 MB/s | 93 us |
+| at most 8 workers | **3198 MB/s** | 81 us |
+| at most one worker per core (10) | 3202 MB/s | 84 us |
+
+Restricting the pool to the four performance cores is 11% slower than eight
+workers, and asking for all ten cores is statistically the same as eight. macOS
+gives no supported way to pin a thread to a core class without leaving safe
+Rust, so the policy is a worker ceiling rather than a scheduler: `max_workers`
+of 0 means one worker per core, which the pool never exceeds.

@@ -485,6 +485,40 @@ fn main() {
         std::hint::black_box(items.len());
     }
 
+    for limit in [4usize, 8, 0] {
+        let policy = mtcore_protocol::parallel::DispatchPolicy {
+            max_workers: limit,
+            ..Default::default()
+        };
+        let mut pool = WorkerPool::with_policy(32, policy);
+        let mut samples = Vec::with_capacity(8);
+        for _ in 0..8 {
+            let frames: Vec<Vec<u8>> = parallel_frames.clone();
+            let mut session = Session::new(auth_key.clone(), 7, 11).expect("session");
+            let mut items = Vec::new();
+            let start = Instant::now();
+            let recycled = session
+                .decode_frames_pooled(&mut pool, frames, &mut items)
+                .expect("pooled decode");
+            samples.push(start.elapsed());
+            std::hint::black_box((items.len(), recycled.len()));
+        }
+        samples.sort();
+        let total: f64 = samples.iter().map(|sample| sample.as_secs_f64()).sum();
+        let label = if limit == 0 {
+            "frames policy cores".to_string()
+        } else {
+            format!("frames policy {limit} workers")
+        };
+        println!(
+            "{:<30} {:>10.1} MB/s p50 {:>7.1} us",
+            label,
+            (parallel_frames.len() as f64 * 4096.0) / (total / samples.len() as f64) / 1e6,
+            samples[samples.len() / 2].as_secs_f64() * 1e6
+        );
+        pool.shutdown();
+    }
+
     for workers in [1usize, 2, 4, 8, 16, 32] {
         let mut pool = WorkerPool::new(workers);
         let mut samples = Vec::with_capacity(8);
