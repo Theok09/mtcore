@@ -209,6 +209,30 @@ impl MockServer {
         self.write_frame(&payload);
     }
 
+    fn read_frame_ok(&mut self) -> Option<Vec<u8>> {
+        let mut header = [0u8; 4];
+        match self.stream.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(_) => return None,
+        }
+        let length = u32::from_le_bytes(header) as usize;
+        let mut payload = vec![0u8; length];
+        self.stream.read_exact(&mut payload).ok()?;
+        Some(payload)
+    }
+
+    fn expect_requests_ok(&mut self) -> Option<Vec<support::ServerMessage>> {
+        let payload = self.read_frame_ok()?;
+        let messages = open_client_payload(&self.auth_key, &payload);
+        self.session_id = {
+            let mut decoded = payload[24..].to_vec();
+            let (key, iv) = support::message_keys(&self.auth_key, &payload[8..24], 0);
+            mtcore_crypto::ige_decrypt(&key, &iv, &mut decoded).expect("decode");
+            i64::from_le_bytes(decoded[8..16].try_into().unwrap())
+        };
+        Some(messages)
+    }
+
     fn expect_requests(&mut self) -> Vec<support::ServerMessage> {
         let payload = self.read_frame();
         let messages = open_client_payload(&self.auth_key, &payload);
@@ -756,7 +780,7 @@ fn state_info(request_id: i64, statuses: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn a_timed_out_request_is_checked_and_resent_with_the_same_id() {
+fn a_request_confirmed_missing_is_resent_with_a_new_id() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = mpsc::channel();
@@ -811,7 +835,7 @@ fn a_timed_out_request_is_checked_and_resent_with_the_same_id() {
     let response = client.invoke(&[7, 7, 7, 7]).expect("response");
     assert_eq!(response, vec![4, 3, 2, 1]);
     let (first_id, second_id) = receiver.recv().expect("ids");
-    assert_eq!(first_id, second_id);
+    assert_ne!(first_id, second_id);
     handle.join().expect("server");
 }
 
@@ -1294,7 +1318,7 @@ fn a_late_duplicate_answer_never_leaks_into_the_next_request() {
 }
 
 #[test]
-fn a_dropped_request_is_resent_without_executing_twice() {
+fn a_dropped_request_is_resent_under_a_new_id_after_the_state_check() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let server_address = listener.local_addr().unwrap();
     let (done_sender, done_receiver) = mpsc::channel();
@@ -1317,23 +1341,30 @@ fn a_dropped_request_is_resent_without_executing_twice() {
         };
         let mut server = server.handshake();
         done_sender.send(()).unwrap();
-        let mut first = 0i64;
-        let mut copies = 0usize;
-        while copies < 2 {
+        let mut executed = 0usize;
+        let mut resent_id = 0i64;
+        for _ in 0..8 {
             for message in server.expect_requests() {
-                if u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0x2bad_2bad {
-                    copies += 1;
-                    if copies == 1 {
-                        first = message.msg_id;
-                    } else if message.msg_id != first {
-                        server.send_encrypted(&rpc_result(message.msg_id, &[7, 7, 7, 7]), true);
-                        return 1;
+                match u32::from_le_bytes(message.body[..4].try_into().unwrap()) {
+                    0x2bad_2bad => {
+                        executed += 1;
+                        resent_id = message.msg_id;
                     }
+                    0xda69_fb52 => {
+                        let asked =
+                            i64::from_le_bytes(message.body[8..16].try_into().expect("status id"));
+                        server.send_encrypted(&state_info(message.msg_id, &[2]), false);
+                        assert_ne!(asked, 0);
+                    }
+                    _ => {}
                 }
             }
+            if executed > 0 {
+                break;
+            }
         }
-        server.send_encrypted(&rpc_result(first, &[7, 7, 7, 7]), true);
-        copies
+        server.send_encrypted(&rpc_result(resent_id, &[7, 7, 7, 7]), true);
+        executed
     });
     let address = support::spawn_lossy_relay(server_address, 4);
     let mut client = MtProtoClient::connect(ClientConfig {
@@ -1358,5 +1389,229 @@ fn a_dropped_request_is_resent_without_executing_twice() {
         .invoke(&[0xad, 0x2b, 0xad, 0x2b])
         .expect("invoke survives a dropped frame");
     assert_eq!(response, vec![7, 7, 7, 7]);
-    assert_eq!(handle.join().expect("server"), 2);
+    assert_eq!(handle.join().expect("server"), 1);
+}
+
+fn relay_config(address: std::net::SocketAddr, timeout: Duration, attempts: u32) -> ClientConfig {
+    ClientConfig {
+        address,
+        dc: 2,
+        test: true,
+        transport: Transport::Intermediate,
+        limits: ResourceLimits::default(),
+        budget: MemoryBudget::new(8 * 1024 * 1024),
+        timeout,
+        server_keys: vec![fixture_key()],
+        session_id: Some(42),
+        obfuscate: false,
+        temporary_key_expiry: None,
+        max_attempts: attempts,
+        max_flood_wait: Duration::from_secs(0),
+        resume: None,
+    }
+}
+
+fn mock_server(stream: TcpStream, nonce: u8, random: u8) -> MockServer {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    MockServer {
+        stream,
+        server_nonce: [nonce; 16],
+        new_nonce: [0; 32],
+        auth_key: AuthKey::new([0; 256]),
+        salt: 0,
+        session_id: 0,
+        msg_id: (1_783_001_185i64 << 32) + 1,
+        seq_no: 0,
+        random: FixedRandom(random),
+        prime: None,
+    }
+}
+
+#[test]
+fn a_lost_response_is_not_asked_for_twice() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let server_address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut server = mock_server(stream, 0x31, 2).handshake();
+        let mut executed = 0usize;
+        let mut answered = 0i64;
+        loop {
+            for message in server.expect_requests() {
+                match u32::from_le_bytes(message.body[..4].try_into().unwrap()) {
+                    0x3bad_3bad => {
+                        executed += 1;
+                        answered = message.msg_id;
+                    }
+                    0xda69_fb52 => {
+                        server.send_encrypted(&state_info(message.msg_id, &[4 | 32 | 8]), false);
+                    }
+                    _ => {}
+                }
+            }
+            if executed > 0 {
+                break;
+            }
+        }
+        server.send_encrypted(&rpc_result(answered, &[5, 5, 5, 5]), true);
+        executed
+    });
+    let address = support::spawn_relay(
+        server_address,
+        support::RelayPlan {
+            drop_client_frame: None,
+            close_after_client_frame: None,
+            connections: 1,
+        },
+    );
+    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_millis(400), 4))
+        .expect("connect");
+    let response = client
+        .invoke(&[0xad, 0x3b, 0xad, 0x3b])
+        .expect("the answer arrives after the retransmission");
+    assert_eq!(response, vec![5, 5, 5, 5]);
+    assert_eq!(handle.join().expect("server"), 1);
+}
+
+#[test]
+fn an_unknown_message_state_is_reported_instead_of_retransmitted() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let server_address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut server = mock_server(stream, 0x32, 3).handshake();
+        let mut executed = 0usize;
+        while let Some(messages) = server.expect_requests_ok() {
+            for message in messages {
+                if u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0x4bad_4bad {
+                    executed += 1;
+                }
+            }
+        }
+        executed
+    });
+    let address = support::spawn_relay(
+        server_address,
+        support::RelayPlan {
+            drop_client_frame: Some(4),
+            close_after_client_frame: None,
+            connections: 1,
+        },
+    );
+    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_millis(200), 2))
+        .expect("connect");
+    match client.invoke(&[0xad, 0x4b, 0xad, 0x4b]) {
+        Err(ClientError::Unconfirmed { .. }) => {}
+        other => panic!("expected an unconfirmed error, got {other:?}"),
+    }
+    assert_eq!(handle.join().expect("server"), 0);
+}
+
+#[test]
+fn a_request_whose_body_left_the_outbox_is_not_retransmitted() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let server_address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut server = mock_server(stream, 0x33, 4).handshake();
+        let mut executed = 0usize;
+        while let Some(messages) = server.expect_requests_ok() {
+            for message in messages {
+                match u32::from_le_bytes(message.body[..4].try_into().unwrap()) {
+                    0x5bad_5bad => {
+                        executed += 1;
+                    }
+                    0xda69_fb52 => {
+                        server.send_encrypted(&state_info(message.msg_id, &[2]), false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        executed
+    });
+    let address = support::spawn_relay(
+        server_address,
+        support::RelayPlan {
+            drop_client_frame: Some(4),
+            close_after_client_frame: None,
+            connections: 1,
+        },
+    );
+    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_millis(300), 3))
+        .expect("connect");
+    client.set_outbox_limit(0);
+    match client.invoke(&[0xad, 0x5b, 0xad, 0x5b]) {
+        Err(ClientError::Unconfirmed { .. }) => {}
+        other => panic!("expected an unconfirmed error, got {other:?}"),
+    }
+    assert_eq!(handle.join().expect("server"), 0);
+}
+
+#[test]
+fn a_disconnect_during_transmission_is_recovered_on_a_new_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let server_address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("first connection");
+        let mut first = mock_server(stream, 0x34, 5).handshake();
+        let mut answered = 0i64;
+        let mut executed = 0usize;
+        while let Some(messages) = first.expect_requests_ok() {
+            for message in messages {
+                if u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0x6bad_6bad {
+                    executed += 1;
+                    answered = message.msg_id;
+                }
+            }
+            if executed > 0 {
+                break;
+            }
+        }
+        let auth_key = first.auth_key.clone();
+        let salt = first.salt;
+        let (mut stream, _) = listener.accept().expect("second connection");
+        let mut preamble = [0u8; 4];
+        use std::io::Read as _;
+        stream.read_exact(&mut preamble).expect("second preamble");
+        assert_eq!(preamble, [0xee; 4]);
+        let mut second = MockServer {
+            stream,
+            server_nonce: [0x34; 16],
+            new_nonce: [0; 32],
+            auth_key,
+            salt,
+            session_id: 0,
+            msg_id: (1_783_001_186i64 << 32) + 1,
+            seq_no: 0,
+            random: FixedRandom(6),
+            prime: None,
+        };
+        if let Some(messages) = second.expect_requests_ok() {
+            for message in messages {
+                if u32::from_le_bytes(message.body[..4].try_into().unwrap()) == 0xda69_fb52 {
+                    second.send_encrypted(&state_info(message.msg_id, &[4 | 8 | 32]), false);
+                    second.send_encrypted(&rpc_result(answered, &[9, 9, 9, 9]), true);
+                }
+            }
+        }
+        executed
+    });
+    let address = support::spawn_relay(
+        server_address,
+        support::RelayPlan {
+            drop_client_frame: None,
+            close_after_client_frame: Some(4),
+            connections: 2,
+        },
+    );
+    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_millis(500), 4))
+        .expect("connect");
+    let response = client
+        .invoke(&[0xad, 0x6b, 0xad, 0x6b])
+        .expect("the answer arrives on the new connection");
+    assert_eq!(response, vec![9, 9, 9, 9]);
+    assert_eq!(handle.join().expect("server"), 1);
 }

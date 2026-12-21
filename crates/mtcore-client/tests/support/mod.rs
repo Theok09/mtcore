@@ -223,81 +223,112 @@ impl RandomSource for FixedRandom {
     }
 }
 
-pub struct RelayOutcome {
-    pub dropped: usize,
-    pub forwarded: usize,
+pub struct RelayPlan {
+    pub drop_client_frame: Option<usize>,
+    pub close_after_client_frame: Option<usize>,
+    pub connections: usize,
+}
+
+impl Default for RelayPlan {
+    fn default() -> Self {
+        Self {
+            drop_client_frame: None,
+            close_after_client_frame: None,
+            connections: 1,
+        }
+    }
 }
 
 pub fn spawn_lossy_relay(
     upstream: std::net::SocketAddr,
     drop_client_frame: usize,
 ) -> std::net::SocketAddr {
+    spawn_relay(
+        upstream,
+        RelayPlan {
+            drop_client_frame: Some(drop_client_frame),
+            ..RelayPlan::default()
+        },
+    )
+}
+
+pub fn spawn_relay(upstream: std::net::SocketAddr, plan: RelayPlan) -> std::net::SocketAddr {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("relay listener");
     let address = listener.local_addr().expect("relay address");
+    let served = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
-        let (client, _) = listener.accept().expect("relay accept");
-        let upstream = TcpStream::connect(upstream).expect("relay upstream");
-        let mut client_reader = client.try_clone().expect("client clone");
-        let mut upstream_writer = upstream.try_clone().expect("upstream clone");
-        let up = std::thread::spawn(move || {
-            let mut preamble = [0u8; 4];
-            if client_reader.read_exact(&mut preamble).is_err() {
-                return RelayOutcome {
-                    dropped: 0,
-                    forwarded: 0,
-                };
-            }
-            if upstream_writer.write_all(&preamble).is_err() {
-                return RelayOutcome {
-                    dropped: 0,
-                    forwarded: 0,
-                };
-            }
-            let mut dropped = 0usize;
-            let mut forwarded = 0usize;
-            let mut index = 0usize;
-            loop {
-                let mut header = [0u8; 4];
-                if client_reader.read_exact(&mut header).is_err() {
-                    break;
+        for _ in 0..plan.connections {
+            let Ok((client, _)) = listener.accept() else {
+                break;
+            };
+            let Ok(upstream) = TcpStream::connect(upstream) else {
+                break;
+            };
+            served.fetch_add(1, Ordering::SeqCst);
+            let mut client_reader = client.try_clone().expect("client clone");
+            let mut upstream_writer = upstream.try_clone().expect("upstream clone");
+            let close_after = plan.close_after_client_frame;
+            let drop_frame = plan.drop_client_frame;
+            let close_handle = client.try_clone().expect("close clone");
+            let up = std::thread::spawn(move || {
+                let mut preamble = [0u8; 4];
+                if client_reader.read_exact(&mut preamble).is_err() {
+                    return;
                 }
-                let length = u32::from_le_bytes(header) as usize;
-                let mut payload = vec![0u8; length];
-                if client_reader.read_exact(&mut payload).is_err() {
-                    break;
+                if upstream_writer.write_all(&preamble).is_err() {
+                    return;
                 }
-                index += 1;
-                if index == drop_client_frame {
-                    dropped += 1;
-                    continue;
-                }
-                if upstream_writer.write_all(&header).is_err()
-                    || upstream_writer.write_all(&payload).is_err()
-                {
-                    break;
-                }
-                forwarded += 1;
-            }
-            RelayOutcome { dropped, forwarded }
-        });
-        let mut upstream_reader = upstream;
-        let mut client_writer = client;
-        let mut buffer = [0u8; 4096];
-        loop {
-            match upstream_reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => {
-                    if client_writer.write_all(&buffer[..count]).is_err() {
+                let mut index = 0usize;
+                loop {
+                    let mut header = [0u8; 4];
+                    if client_reader.read_exact(&mut header).is_err() {
+                        break;
+                    }
+                    let length = u32::from_le_bytes(header) as usize;
+                    let mut payload = vec![0u8; length];
+                    if client_reader.read_exact(&mut payload).is_err() {
+                        break;
+                    }
+                    index += 1;
+                    if drop_frame == Some(index) {
+                        continue;
+                    }
+                    if upstream_writer.write_all(&header).is_err()
+                        || upstream_writer.write_all(&payload).is_err()
+                    {
+                        break;
+                    }
+                    if close_after == Some(index) {
+                        let _ = close_handle.shutdown(std::net::Shutdown::Both);
                         break;
                     }
                 }
-                Err(_) => break,
+            });
+            let mut upstream_reader = upstream.try_clone().expect("upstream reader");
+            let mut client_writer = client;
+            let mut buffer = [0u8; 4096];
+            std::thread::spawn(move || {
+                if up.join().is_ok() {
+                    let _ = upstream.shutdown(std::net::Shutdown::Both);
+                }
+            });
+            loop {
+                match upstream_reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if client_writer.write_all(&buffer[..count]).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
             }
         }
-        let _ = up.join();
     });
     address
 }

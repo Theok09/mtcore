@@ -118,6 +118,16 @@ impl Engine {
         self.actions.as_slice()
     }
 
+    pub fn set_outbox_limit(&mut self, limit: usize) -> bool {
+        match self.session.as_mut() {
+            Some(session) => {
+                session.set_outbox_limit(limit);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }

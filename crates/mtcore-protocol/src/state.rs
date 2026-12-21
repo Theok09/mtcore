@@ -13,7 +13,7 @@ pub enum MessageStatus {
 
 impl MessageStatus {
     pub fn from_byte(byte: u8) -> Self {
-        match byte & 0x0f {
+        match byte & 0x07 {
             1 => Self::Unknown,
             2 => Self::NotReceived,
             3 => Self::NotReceivedYet,
@@ -37,8 +37,12 @@ impl MessageStatus {
     pub fn needs_resend(byte: u8) -> bool {
         matches!(
             Self::from_byte(byte),
-            Self::Unknown | Self::NotReceived | Self::NotReceivedYet
+            Self::NotReceived | Self::NotReceivedYet
         )
+    }
+
+    pub fn confirmed(byte: u8) -> bool {
+        Self::from_byte(byte) == Self::Received
     }
 }
 
@@ -167,8 +171,19 @@ mod tests {
         assert!(MessageStatus::processing(0x24));
         assert!(MessageStatus::answered(0x44));
         assert!(MessageStatus::needs_resend(2));
+        assert!(MessageStatus::needs_resend(3));
+        assert!(!MessageStatus::needs_resend(1));
+        assert!(MessageStatus::confirmed(4));
+        assert!(!MessageStatus::confirmed(1));
         assert!(!MessageStatus::needs_resend(4));
         assert_eq!(MessageStatus::from_byte(9), MessageStatus::Unknown);
+        assert_eq!(
+            MessageStatus::from_byte(4 | 8 | 32),
+            MessageStatus::Received
+        );
+        assert_eq!(MessageStatus::from_byte(2 | 16), MessageStatus::NotReceived);
+        assert_eq!(MessageStatus::from_byte(4 | 128), MessageStatus::Received);
+        assert!(MessageStatus::confirmed(4 | 8 | 64));
         assert_eq!(
             parse_state_info(&[0u8; 4]),
             Err(StateError::UnexpectedConstructor)

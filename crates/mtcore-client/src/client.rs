@@ -23,6 +23,11 @@ const PING: u32 = 0x7abe_77ec;
 const GET_CONFIG: u32 = mtcore_protocol::generated::ids::HELP_GET_CONFIG;
 const PONG: u32 = 0x3477_73c5;
 
+enum Recovery {
+    Resend,
+    Wait,
+}
+
 #[derive(Debug)]
 pub enum ClientError {
     Network(NetworkError),
@@ -40,6 +45,7 @@ pub enum ClientError {
     BadMessage { message_id: i64, code: i32 },
     Migration { dc: i32 },
     RetriesExhausted,
+    Unconfirmed { message_id: i64 },
     Overloaded,
     Aborted { reason: String },
     Closed,
@@ -67,6 +73,10 @@ impl std::fmt::Display for ClientError {
                 write!(formatter, "the account must migrate to data center {dc}")
             }
             Self::RetriesExhausted => formatter.write_str("request retries were exhausted"),
+            Self::Unconfirmed { message_id } => write!(
+                formatter,
+                "the server never confirmed whether it received message {message_id}"
+            ),
             Self::Overloaded => {
                 formatter.write_str("too many requests in flight, the caller must wait")
             }
@@ -130,6 +140,7 @@ impl From<EngineError> for ClientError {
 #[derive(Debug)]
 pub struct MtProtoClient {
     transport: TcpTransport,
+    config: ClientConfig,
     engine: ProtocolEngine,
     server_time: i32,
     clock_offset: i64,
@@ -174,6 +185,7 @@ impl MtProtoClient {
                 engine.resume(resume.auth_key.clone(), resume.session)?;
                 return Ok(Self {
                     transport,
+                    config: config.clone(),
                     engine,
                     server_time: resume.server_time,
                     clock_offset: i64::from(resume.server_time) - unix_time(),
@@ -210,6 +222,7 @@ impl MtProtoClient {
             let clock_offset = i64::from(server_time) - clock;
             return Ok(Self {
                 transport,
+                config: config.clone(),
                 engine,
                 server_time,
                 clock_offset,
@@ -236,6 +249,38 @@ impl MtProtoClient {
 
     pub fn dc(&self) -> i32 {
         self.dc
+    }
+
+    fn reconnect(&mut self) -> Result<(), ClientError> {
+        let state = self.resume_state();
+        let mut random = SystemRandom::new();
+        let transport = open_transport(&self.config, &mut random)?;
+        let mut engine = ProtocolEngine::new(
+            self.config.limits,
+            &self.config.budget,
+            self.config.server_keys.clone(),
+            self.config.dc,
+            self.config.test,
+        );
+        engine.resume(state.auth_key, state.session)?;
+        self.transport = transport;
+        self.engine = engine;
+        Ok(())
+    }
+
+    fn confirm(&mut self, request_id: i64) -> Result<Recovery, ClientError> {
+        self.engine.expire(request_id);
+        let status = self
+            .query_message_state(&[request_id])
+            .ok()
+            .and_then(|info| info.statuses.first().copied());
+        match status {
+            Some(byte) if MessageStatus::needs_resend(byte) => Ok(Recovery::Resend),
+            Some(byte) if MessageStatus::confirmed(byte) => Ok(Recovery::Wait),
+            _ => Err(ClientError::Unconfirmed {
+                message_id: request_id,
+            }),
+        }
     }
 
     pub fn resume_state(&self) -> ResumeState {
@@ -272,6 +317,10 @@ impl MtProtoClient {
 
     pub fn auth_key(&self) -> Result<&AuthKey, ClientError> {
         self.engine.auth_key().ok_or(ClientError::Closed)
+    }
+
+    pub fn set_outbox_limit(&mut self, limit: usize) {
+        self.engine.set_outbox_limit(limit);
     }
 
     pub fn session(&self) -> Result<&mtcore_protocol::Session, ClientError> {
@@ -573,6 +622,7 @@ impl MtProtoClient {
         let mut request_id = 0i64;
         let mut reuse_id = false;
         let mut wait_only = false;
+        let mut reconnected = false;
         loop {
             scheduler.begin_attempt();
             if let Some(duration) = pause.take() {
@@ -586,6 +636,11 @@ impl MtProtoClient {
                     Err(ClientError::Timeout) => {
                         self.restore_incoming(incoming);
                         if !scheduler.can_retry() {
+                            if request_id != 0 {
+                                return Err(ClientError::Unconfirmed {
+                                    message_id: request_id,
+                                });
+                            }
                             return Err(ClientError::RetriesExhausted);
                         }
                         wait_only = true;
@@ -606,6 +661,7 @@ impl MtProtoClient {
                 continue;
             }
             let shifted = self.now_with_shift(scheduler.clock_shift());
+            let mut resend = false;
             let reused = if reuse_id {
                 self.engine.resend(request_id, &mut self.random)?
             } else {
@@ -627,11 +683,30 @@ impl MtProtoClient {
                     let frame = std::mem::take(&mut self.frame);
                     let outcome = self.transport.send(&frame, &[], false);
                     self.frame = frame;
-                    outcome?;
+                    if let Err(error) = outcome {
+                        if reconnected {
+                            return Err(ClientError::Network(error));
+                        }
+                        reconnected = true;
+                        self.reconnect()?;
+                        match self.confirm(request_id) {
+                            Ok(Recovery::Resend) => {
+                                reuse_id = false;
+                                resend = true;
+                            }
+                            Ok(Recovery::Wait) => {
+                                wait_only = true;
+                                resend = true;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                        if resend {
+                            continue;
+                        }
+                    }
                 }
             }
             reuse_id = false;
-            let mut resend = false;
             loop {
                 let mut incoming = self.take_incoming();
                 let read = self.read_incoming_into(&mut incoming);
@@ -645,12 +720,36 @@ impl MtProtoClient {
                             .ok()
                             .and_then(|info| info.statuses.first().copied());
                         match status {
-                            Some(byte) if !MessageStatus::needs_resend(byte) => {
+                            Some(byte) if MessageStatus::needs_resend(byte) => {
+                                reuse_id = false;
+                            }
+                            Some(byte) if MessageStatus::confirmed(byte) => {
                                 wait_only = true;
                             }
                             _ => {
-                                reuse_id = true;
+                                if !scheduler.can_retry() {
+                                    return Err(ClientError::Unconfirmed {
+                                        message_id: request_id,
+                                    });
+                                }
+                                wait_only = true;
                             }
+                        }
+                        resend = true;
+                        break;
+                    }
+                    Err(error) if matches!(error, ClientError::Network(_)) && !reconnected => {
+                        reconnected = true;
+                        self.restore_incoming(incoming);
+                        self.reconnect()?;
+                        match self.confirm(request_id) {
+                            Ok(Recovery::Resend) => {
+                                reuse_id = false;
+                            }
+                            Ok(Recovery::Wait) => {
+                                wait_only = true;
+                            }
+                            Err(error) => return Err(error),
                         }
                         resend = true;
                         break;
@@ -712,10 +811,15 @@ impl MtProtoClient {
                     break;
                 }
             }
-            if !resend {
+            if !resend && !wait_only {
                 continue;
             }
-            if !scheduler.can_retry() {
+            if !wait_only && !scheduler.can_retry() {
+                if request_id != 0 {
+                    return Err(ClientError::Unconfirmed {
+                        message_id: request_id,
+                    });
+                }
                 return Err(ClientError::RetriesExhausted);
             }
         }
@@ -873,9 +977,17 @@ impl MtProtoClient {
                 &mut self.random,
             ),
             None => {
-                let body = match borrowed {
-                    Some(body) => body.to_vec(),
-                    None => self.engine.body_of(previous).unwrap_or_default(),
+                let body = if previous != 0 {
+                    match self.engine.body_of(previous) {
+                        Some(body) => body,
+                        None => {
+                            return Err(ClientError::Unconfirmed {
+                                message_id: previous,
+                            });
+                        }
+                    }
+                } else {
+                    borrowed.map(|body| body.to_vec()).unwrap_or_default()
                 };
                 self.engine.seal_into(
                     &mut frame,
