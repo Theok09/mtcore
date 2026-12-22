@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(plan_workers_with(&[1_024; 8], 4, eager), 4);
         assert_eq!(
             plan_workers_with(&[4_096; 64], 4, DispatchPolicy::default()),
-            4
+            available_workers().min(4)
         );
     }
 
@@ -196,8 +196,8 @@ mod tests {
     #[test]
     fn large_batches_spread_across_workers() {
         let planned = plan_workers(&[4_096; 64], 4);
-        assert!(planned >= 2, "planned {planned}");
+        assert_eq!(planned, available_workers().min(4));
         let planned = plan_workers(&[65_536; 8], 8);
-        assert!(planned >= 2, "planned {planned}");
+        assert_eq!(planned, available_workers().min(8));
     }
 }

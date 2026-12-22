@@ -2,6 +2,10 @@
 
 An experimental Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake (permanent and temporary keys), encrypted sessions with service messages, RPC correlation, `gzip_packed`, resend on rejected messages, update-state plumbing, encrypted session persistence, TL builders for user login with two-factor SRP, and an obfuscated transport verified against live data centres, all driven over a native TCP adapter. A schema-aware decoder covers the API layer for data-center configuration and update differences; a complete Telegram client, live login and multi-DC reconnection are still not implemented. APIs and defaults are provisional.
 
+## Architecture and engineering
+
+mtcore separates protocol processing from the network adapter and provides bounded parsing, deterministic simulation, and a Rust-native transport. See the [architecture overview](docs/architecture-overview.md) for diagrams, ownership boundaries, measured performance context, and current limitations. The project is experimental and has no independently established performance advantage over other clients.
+
 ## Performance
 
 A 128-byte message costs roughly 0.5-0.7 microseconds to seal and 0.35-0.5 to
