@@ -2,12 +2,12 @@ use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
 
 pub const AUTH_SEND_CODE: u32 = 0xa677_244f;
 pub const AUTH_SENT_CODE: u32 = 0x5e00_2502;
-pub const AUTH_SIGN_IN: u32 = 0x8e6c_d0b9;
+pub const AUTH_SIGN_IN: u32 = 0x8d52_a951;
 pub const AUTH_CHECK_PASSWORD: u32 = 0xd18b_4d16;
 pub const AUTH_AUTHORIZATION: u32 = 0x2ea2_c0d4;
 pub const INPUT_CHECK_PASSWORD_SRP: u32 = 0xd27f_f082;
 pub const CODE_SETTINGS: u32 = 0xad25_3d78;
-pub const ACCOUNT_GET_PASSWORD: u32 = 0xa4f1_a1a0;
+pub const ACCOUNT_GET_PASSWORD: u32 = 0x548a_30f5;
 pub const ACCOUNT_PASSWORD: u32 = 0x957b_50fb;
 pub const PASSWORD_KDF_SHA256_SHA256_PBKDF2_SHA512_100000_SHA256_MOD_POW: u32 = 0x3a91_2d4a;
 pub const SENT_CODE_TYPE_APP: u32 = 0x3dbb_5986;
@@ -344,6 +344,31 @@ mod tests {
         unprotected.extend_from_slice(&0i32.to_le_bytes());
         let parsed = parse_password(&unprotected).expect("no password");
         assert!(!parsed.has_password);
+    }
+
+    #[test]
+    fn method_ids_match_the_current_schema() {
+        assert_eq!(AUTH_SEND_CODE, 0xa677_244f);
+        assert_eq!(AUTH_SIGN_IN, 0x8d52_a951);
+        assert_eq!(AUTH_CHECK_PASSWORD, 0xd18b_4d16);
+        assert_eq!(INPUT_CHECK_PASSWORD_SRP, 0xd27f_f082);
+        assert_eq!(CODE_SETTINGS, 0xad25_3d78);
+        assert_eq!(ACCOUNT_GET_PASSWORD, 0x548a_30f5);
+        assert_eq!(ACCOUNT_PASSWORD, 0x957b_50fb);
+        assert_eq!(
+            PASSWORD_KDF_SHA256_SHA256_PBKDF2_SHA512_100000_SHA256_MOD_POW,
+            0x3a91_2d4a
+        );
+        let request = sign_in_request("+15551234", "hash", Some("12345"), None).expect("sign in");
+        assert_eq!(
+            u32::from_le_bytes(request[..4].try_into().unwrap()),
+            AUTH_SIGN_IN
+        );
+        let request = get_password_request();
+        assert_eq!(
+            u32::from_le_bytes(request[..4].try_into().unwrap()),
+            ACCOUNT_GET_PASSWORD
+        );
     }
 
     #[test]

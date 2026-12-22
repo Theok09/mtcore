@@ -52,6 +52,21 @@ cargo run --release -p mtcore-cli -- check --production --obfuscate
 cargo run --release -p mtcore-cli -- check --dc 2 --transport abridged --address 127.0.0.1:8443
 ```
 
+`mtcore login` runs the sign-in path in two steps and stores the result sealed:
+
+```sh
+mtcore login --phone +15551234                                   # sends the code, prints the hash
+mtcore login --phone +15551234 --hash <hash> --code <code>       # signs in
+```
+
+If the account has two-step verification, the second step reports it and takes
+`--password` or `MTCORE_LOGIN_PASSWORD`; the SRP proof is computed locally from
+`account.getPassword` parameters and the session is written only after the
+server answers with an authorization. The session file is XChaCha20-Poly1305
+sealed with `MTCORE_SESSION_KEY` (64 hex characters) and is never written
+unsealed; without the key the client refuses to store it. A login that lands on
+another data centre follows the `PHONE_MIGRATE` answer and repeats there.
+
 It reads `MTCORE_API_ID` and `MTCORE_API_HASH`, or takes `--api-id` and `--api-hash`,
 and exits 0 only when the handshake and `help.getConfig` both succeed. `--address`
 dials a local tunnel instead of the data centre, which is the supported way to run

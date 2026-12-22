@@ -152,7 +152,7 @@ Open and blocking:
 
 | blocker | why it blocks | what it needs |
 | --- | --- | --- |
-| Live login, 2FA and SRP | the auth lifecycle has never run against a real account | a test phone number and the code that follows it |
+| Live login, 2FA and SRP | the request path is live-verified up to the server's verdict (`PHONE_CODE_EXPIRED` on a number that never received a code, and a `PHONE_MIGRATE` followed to data centre 1), but no account has completed sign-in with a real code or a real password | a test phone number and the code that follows it |
 | `auth.bindTempAuthKey` sent live | the binding is implemented and unit tested against fixtures only | the same account, plus a bound temporary key to observe |
 | Media transfer | upload and download are not implemented | design, then a live test with a real file |
 | DC migration | the client reports `Migration { dc }` and stops | connect-to-target-DC, `exportAuthorization`/`importAuthorization`, and a test that moves an account |

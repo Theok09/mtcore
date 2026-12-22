@@ -27,6 +27,9 @@
 
 ### Tooling
 
+- `mtcore login`: send a code, sign in, complete two-step verification through
+  SRP, follow a data-centre migration, and store the session sealed with a
+  caller-supplied key.
 - `mtcore` binary with a `check` command that connects to a data centre, runs
   `help.getConfig` and reports the result, with layers, transports, obfuscation,
   address override for tunnels and environment-based credentials. Static musl

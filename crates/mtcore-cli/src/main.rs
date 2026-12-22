@@ -1,8 +1,12 @@
-use mtcore_client::{ClientConfig, InitConnection, MtProtoClient};
-use mtcore_crypto::RsaPublicKey;
+use mtcore_client::{
+    ClientConfig, ClientError, CodeDelivery, InitConnection, MtProtoClient, get_password_request,
+    parse_authorization, parse_password, parse_sent_code, persistence,
+};
+use mtcore_crypto::{RandomSource, RsaPublicKey, SrpParameters, SystemRandom, srp_client};
 use mtcore_framing::Transport;
 use mtcore_types::{MemoryBudget, ResourceLimits};
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -28,7 +32,7 @@ const DEFAULT_DC: i32 = 2;
 const DEFAULT_LAYER: i32 = 181;
 
 fn usage() -> String {
-    "mtcore check [options]
+    "mtcore <check|login> [options]
 
 connects to a Telegram data centre and reports what came back.
 
@@ -41,6 +45,16 @@ options
   --address <host:port>    dial this address instead of the data centre, for a tunnel
   --timeout <seconds>      connect timeout, default 10
 
+login options
+  --phone <number>         the number to sign in, in international form
+  --hash <phone_code_hash> the hash from the first login step
+  --code <code>            the code that arrived on the phone
+  --password <password>    the two-step verification password, when the account has one
+
+session options
+  --session <path>         session file, default $HOME/.mtcore/session
+  MTCORE_SESSION_KEY       64 hex characters, the key that seals the session file
+
 environment
   MTCORE_API_ID            api id from my.telegram.org
   MTCORE_API_HASH          api hash from my.telegram.org"
@@ -48,6 +62,11 @@ environment
 }
 
 struct Options {
+    session: Option<PathBuf>,
+    phone: Option<String>,
+    hash: Option<String>,
+    code: Option<String>,
+    password: Option<String>,
     dc: i32,
     production: bool,
     transport: Transport,
@@ -70,6 +89,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
         timeout: Duration::from_secs(10),
         api_id: 0,
         api_hash: String::new(),
+        session: None,
+        phone: None,
+        hash: None,
+        code: None,
+        password: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -123,6 +147,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .map_err(|_| "--api-id must be a number".to_string())?
             }
             "--api-hash" => options.api_hash = value()?,
+            "--session" => options.session = Some(PathBuf::from(value()?)),
+            "--phone" => options.phone = Some(value()?),
+            "--hash" => options.hash = Some(value()?),
+            "--code" => options.code = Some(value()?),
+            "--password" => options.password = Some(value()?),
             other => return Err(format!("unknown option {other}")),
         }
         index += 1;
@@ -140,28 +169,86 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-fn data_centre(options: &Options) -> SocketAddr {
-    let (host, port) = match (options.production, options.dc) {
-        (false, 2) => ([149u8, 154, 167, 40], 443),
-        (true, 1) => ([149u8, 154, 175, 51], 443),
-        (true, 3) => ([149u8, 154, 175, 99], 443),
-        (true, 4) => ([149u8, 154, 167, 91], 443),
-        (true, 5) => ([91u8, 108, 56, 217], 443),
-        _ => ([149u8, 154, 167, 50], 443),
+fn data_centre(options: &Options, dc: i32) -> SocketAddr {
+    let host: [u8; 4] = match (options.production, dc) {
+        (false, 1) => [149, 154, 175, 10],
+        (false, 2) => [149, 154, 167, 40],
+        (false, 3) => [149, 154, 175, 117],
+        (false, 4) => [149, 154, 167, 92],
+        (false, 5) => [91, 108, 56, 219],
+        (true, 1) => [149, 154, 175, 50],
+        (true, 2) => [149, 154, 167, 50],
+        (true, 3) => [149, 154, 175, 100],
+        (true, 4) => [149, 154, 167, 91],
+        (true, 5) => [91, 108, 56, 130],
+        _ => [149, 154, 167, 50],
     };
-    SocketAddr::from((Ipv4Addr::new(host[0], host[1], host[2], host[3]), port))
+    SocketAddr::from((Ipv4Addr::new(host[0], host[1], host[2], host[3]), 443))
 }
 
-fn run(options: Options) -> Result<(), String> {
-    let address = options.address.unwrap_or_else(|| data_centre(&options));
+fn session_path(options: &Options) -> PathBuf {
+    options.session.clone().unwrap_or_else(|| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(home).join(".mtcore").join("session")
+    })
+}
+
+fn session_key() -> Option<[u8; 32]> {
+    let raw = std::env::var("MTCORE_SESSION_KEY").ok()?;
+    if raw.len() != 64 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (index, chunk) in raw.as_bytes().chunks(2).enumerate() {
+        let text = std::str::from_utf8(chunk).ok()?;
+        key[index] = u8::from_str_radix(text, 16).ok()?;
+    }
+    Some(key)
+}
+
+fn stored_session(path: &std::path::Path) -> Result<Option<mtcore_client::ResumeState>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let key = session_key().ok_or_else(|| {
+        format!(
+            "{path:?} is sealed; set MTCORE_SESSION_KEY to the 64 hex characters that sealed it",
+            path = path
+        )
+    })?;
+    match persistence::load_sealed(path, &key) {
+        Ok(state) => Ok(Some(state)),
+        Err(error) => Err(format!("{path:?}: {error}")),
+    }
+}
+
+fn store_session(client: &MtProtoClient, options: &Options) -> Result<PathBuf, String> {
+    let path = session_path(options);
+    let key = session_key().ok_or_else(|| {
+        "set MTCORE_SESSION_KEY to 64 hex characters to store the session sealed".to_string()
+    })?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("{parent:?}: {error}"))?;
+    }
+    persistence::save_sealed(&path, &client.resume_state(), &key)
+        .map_err(|error| format!("{path:?}: {error}"))?;
+    Ok(path)
+}
+
+fn connect(
+    options: &Options,
+    dc: i32,
+    resume: Option<mtcore_client::ResumeState>,
+) -> Result<MtProtoClient, String> {
+    let address = options.address.unwrap_or_else(|| data_centre(options, dc));
     let key = if options.production {
         PRODUCTION_KEY
     } else {
         TEST_DC_KEY
     };
-    let mut client = MtProtoClient::connect(ClientConfig {
+    MtProtoClient::connect(ClientConfig {
         address,
-        dc: options.dc,
+        dc,
         test: !options.production,
         transport: options.transport,
         limits: ResourceLimits::default(),
@@ -175,11 +262,18 @@ fn run(options: Options) -> Result<(), String> {
         temporary_key_expiry: None,
         max_attempts: 3,
         max_flood_wait: Duration::from_secs(5),
-        resume: None,
+        resume,
     })
-    .map_err(|error| format!("connect to {address}: {error}"))?;
+    .map_err(|error| format!("connect to {address}: {error}"))
+}
+
+fn run(options: Options) -> Result<(), String> {
+    let path = session_path(&options);
+    let stored = stored_session(&path)?;
+    let resumed = stored.is_some();
+    let mut client = connect(&options, options.dc, stored)?;
     println!(
-        "connected dc={} network={} transport={:?} obfuscated={} address={}",
+        "connected dc={} network={} transport={:?} obfuscated={} session={}",
         client.dc(),
         if options.production {
             "production"
@@ -188,7 +282,7 @@ fn run(options: Options) -> Result<(), String> {
         },
         options.transport,
         options.obfuscate,
-        address
+        if resumed { "restored" } else { "fresh" }
     );
     let init = InitConnection {
         layer: options.layer,
@@ -218,13 +312,156 @@ fn run(options: Options) -> Result<(), String> {
     Ok(())
 }
 
+fn password_option(options: &Options) -> Result<String, String> {
+    if options.password.is_some() {
+        eprintln!(
+            "note: a password on the command line is visible to other processes; prefer MTCORE_LOGIN_PASSWORD"
+        );
+    }
+    options
+        .password
+        .clone()
+        .or_else(|| std::env::var("MTCORE_LOGIN_PASSWORD").ok())
+        .filter(|password| !password.is_empty())
+        .ok_or_else(|| {
+            "the account has two-step verification; pass --password or set MTCORE_LOGIN_PASSWORD"
+                .to_string()
+        })
+}
+
+fn login(options: Options) -> Result<(), String> {
+    let phone = options
+        .phone
+        .clone()
+        .ok_or_else(|| "--phone is required for login".to_string())?;
+    let path = session_path(&options);
+    let stored = stored_session(&path)?;
+    let mut dc = stored.as_ref().map_or(options.dc, |state| state.dc);
+    let mut client = connect(&options, dc, stored)?;
+    let init = InitConnection {
+        layer: options.layer,
+        api_id: options.api_id,
+        device_model: "mtcore",
+        system_version: "0.1",
+        app_version: "0.1",
+        system_lang_code: "en",
+        lang_pack: "",
+        lang_code: "en",
+    };
+    let hash = match options.hash.clone() {
+        Some(hash) => hash,
+        None => {
+            let body = match client.send_code(&phone, options.api_id, &options.api_hash, &init) {
+                Ok(body) => body,
+                Err(ClientError::Migration { dc: target }) => {
+                    eprintln!("the account lives on data centre {target}, moving there");
+                    client.close().ok();
+                    dc = target;
+                    client = connect(&options, dc, None)?;
+                    client
+                        .send_code(&phone, options.api_id, &options.api_hash, &init)
+                        .map_err(|error| format!("auth.sendCode on dc {dc}: {error}"))?
+                }
+                Err(error) => return Err(format!("auth.sendCode: {error}")),
+            };
+            let sent = parse_sent_code(&body).map_err(|error| format!("auth.sentCode: {error}"))?;
+            println!(
+                "sent code by {} to {phone}",
+                match &sent.delivery {
+                    CodeDelivery::App { length } => format!("telegram app, {length} digits"),
+                    CodeDelivery::Sms { length } => format!("sms, {length} digits"),
+                    CodeDelivery::Call { length } => format!("call, {length} digits"),
+                    CodeDelivery::FlashCall { pattern } => format!("flash call, {pattern}"),
+                    CodeDelivery::MissedCall { prefix, length } => {
+                        format!("missed call, {prefix} then {length} digits")
+                    }
+                    CodeDelivery::Unsupported(code) => format!("unknown delivery {code}"),
+                }
+            );
+            if let Some(timeout) = sent.timeout {
+                println!("next code in {timeout} seconds");
+            }
+            println!("phone_code_hash {}", sent.phone_code_hash);
+            println!(
+                "next: mtcore login --phone {phone} --hash {} --code <the code>",
+                sent.phone_code_hash
+            );
+            client.close().map_err(|error| format!("close: {error}"))?;
+            return Ok(());
+        }
+    };
+    let code = options.code.clone();
+    let signed = match client.sign_in(&phone, &hash, code.as_deref(), None, &init) {
+        Err(ClientError::Migration { dc: target }) => {
+            eprintln!("the account lives on data centre {target}, moving there");
+            client.close().ok();
+            dc = target;
+            client = connect(&options, dc, None)?;
+            client.sign_in(&phone, &hash, code.as_deref(), None, &init)
+        }
+        other => other,
+    };
+    let needs_password = match &signed {
+        Ok(body) if parse_authorization(body) => {
+            let stored = store_session(&client, &options)?;
+            println!("signed in, session sealed in {stored:?}");
+            client.close().map_err(|error| format!("close: {error}"))?;
+            return Ok(());
+        }
+        Ok(_) => return Err("auth.signIn answered with an unexpected body".to_string()),
+        Err(ClientError::Rpc { code, message })
+            if *code == 401 && message.contains("SESSION_PASSWORD_NEEDED") =>
+        {
+            true
+        }
+        Err(error) => return Err(format!("auth.signIn: {error}")),
+    };
+    if !needs_password {
+        return Err("auth.signIn did not report a two-step password".to_string());
+    }
+    let password = password_option(&options)?;
+    let body = client
+        .invoke_api(&get_password_request(), &init)
+        .map_err(|error| format!("account.getPassword: {error}"))?;
+    let parameters = parse_password(&body).map_err(|error| format!("account.password: {error}"))?;
+    if !parameters.has_password {
+        return Err("the account reported no password after asking for one".to_string());
+    }
+    let mut random = SystemRandom::new();
+    let mut private = [0u8; 256];
+    random
+        .fill(&mut private)
+        .map_err(|error| format!("entropy: {error}"))?;
+    let srp = SrpParameters {
+        generator: parameters.generator,
+        prime: &parameters.prime,
+        salt1: &parameters.salt1,
+        salt2: &parameters.salt2,
+        server_public: &parameters.server_public,
+        iterations: 100_000,
+    };
+    let proof =
+        srp_client(&srp, password.as_bytes(), &private).map_err(|error| format!("srp: {error}"))?;
+    let body = client
+        .check_password(parameters.srp_id, &proof.public, &proof.proof, &init)
+        .map_err(|error| format!("auth.checkPassword: {error}"))?;
+    if !parse_authorization(&body) {
+        return Err("auth.checkPassword answered without an authorization".to_string());
+    }
+    let stored = store_session(&client, &options)?;
+    println!("signed in past two-step verification, session sealed in {stored:?}");
+    client.close().map_err(|error| format!("close: {error}"))?;
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
         println!("{}", usage());
         return ExitCode::from(2);
     }
-    let rest = if args[0] == "check" {
+    let command = args[0].clone();
+    let rest = if command == "check" || command == "login" {
         &args[1..]
     } else {
         return match args[0].as_str() {
@@ -245,7 +482,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(options) {
+    let outcome = if command == "login" {
+        login(options)
+    } else {
+        run(options)
+    };
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("failed: {error}");
