@@ -1648,6 +1648,10 @@ fn an_unknown_message_state_is_reported_instead_of_retransmitted() {
     let handle = thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
         let mut server = mock_server(stream, 0x32, 3).handshake();
+        server
+            .stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("server read timeout");
         let mut executed = 0usize;
         while let Some(messages) = server.expect_requests_ok() {
             for message in messages {
@@ -1666,12 +1670,13 @@ fn an_unknown_message_state_is_reported_instead_of_retransmitted() {
             connections: 1,
         },
     );
-    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_millis(200), 2))
-        .expect("connect");
+    let mut client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(1), 2)).expect("connect");
     match client.invoke(&[0xad, 0x4b, 0xad, 0x4b]) {
         Err(ClientError::Unconfirmed { .. }) => {}
         other => panic!("expected an unconfirmed error, got {other:?}"),
     }
+    drop(client);
     assert_eq!(handle.join().expect("server"), 0);
 }
 
