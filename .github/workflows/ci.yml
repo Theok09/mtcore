@@ -16,3 +16,21 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: python -m unittest discover -s experiments/telegram-test-dc -p "test_*.py"
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-deny --locked
+      - run: cargo deny check
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - run: |
+          for target in tl_reader framing engine handshake session mtproto_parsers; do
+            cargo +nightly fuzz run "$target" -- -max_total_time=20 -rss_limit_mb=2048 || exit 1
+          done
+        working-directory: fuzz
