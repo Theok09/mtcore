@@ -717,3 +717,28 @@ fn a_frame_that_does_not_fit_the_budget_is_refused_not_allocated() {
     assert!(items.is_empty());
     assert!(buffers.exhausted() > 0);
 }
+
+#[test]
+fn every_flipped_message_key_byte_is_rejected() {
+    let mut server = ServerEncoder::new(SALT);
+    let payload = server.seal(1, &rpc_result_body(61, &[9, 9, 9, 9]));
+    let mut session = self::session();
+    assert_eq!(session.decode(&payload).expect("decode").len(), 1);
+    let mut tampered = payload.clone();
+    for index in 8..24 {
+        let mut attempt = payload.clone();
+        attempt[index] ^= 0x01;
+        let mut fresh = self::session();
+        assert_eq!(
+            fresh.decode(&attempt),
+            Err(SessionError::InvalidMessageKey),
+            "byte {index} was accepted"
+        );
+    }
+    tampered[8] ^= 0xff;
+    let mut fresh = self::session();
+    assert_eq!(
+        fresh.decode(&tampered),
+        Err(SessionError::InvalidMessageKey)
+    );
+}

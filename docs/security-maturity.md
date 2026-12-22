@@ -64,9 +64,11 @@ because the release profile is `panic = "abort"`, so a panic is a crash.
    so the release profile wraps. Fix: turn checks on for every crate except the
    hot crypto path, measure the cost, and record the number. If the cost is
    unacceptable, isolate the exemption to the modules that need it.
-4. **Session key comparison is not constant time.** `digest[8..24] != msg_key`
-   compares message keys byte by byte. The leak is small but free to remove:
-   `subtle::ConstantTimeEq` is already in the tree through the AEAD crate.
+4. ~~**Session key comparison is not constant time.**~~ Closed: the message key
+   is compared with an accumulate-XOR loop (`constant_time_eq` in
+   `crates/mtcore-protocol/src/session.rs`), and
+   `every_flipped_message_key_byte_is_rejected` proves each of the sixteen bytes
+   is checked.
 5. **No adversary-driven fuzzing in CI beyond 20 seconds per target.** Raise the
    smoke run, keep a corpus in the repository, and add a nightly long run with
    an artifact record. A parser bug that only appears after an hour of mutation

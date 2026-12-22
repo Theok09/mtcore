@@ -149,6 +149,17 @@ struct Outgoing {
     body: Vec<u8>,
 }
 
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
 pub fn session_message_keys(
     auth_key: &AuthKey,
     msg_key: &[u8],
@@ -1193,7 +1204,7 @@ pub fn open_frame(
         &auth_key.as_bytes()[88 + SERVER_TO_CLIENT_OFFSET..120 + SERVER_TO_CLIENT_OFFSET],
         plaintext,
     );
-    if digest[8..24] != msg_key {
+    if !constant_time_eq(&digest[8..24], msg_key.as_slice()) {
         return Err(SessionError::InvalidMessageKey);
     }
     Ok(())
