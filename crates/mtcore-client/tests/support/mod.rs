@@ -375,7 +375,7 @@ impl TestServer {
 
     fn seal(&mut self, body: &[u8], seq_no: i32) -> Vec<u8> {
         let msg_id = self.next_id();
-        seal_server_payload(
+        let payload = seal_server_payload(
             &self.auth_key,
             self.salt,
             self.session_id,
@@ -383,7 +383,11 @@ impl TestServer {
             seq_no,
             body,
             &mut self.random,
-        )
+        );
+        let mut framed = Vec::with_capacity(payload.len() + 4);
+        framed.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        framed.extend_from_slice(&payload);
+        framed
     }
 
     pub fn result(&mut self, request_id: i64, payload: &[u8]) -> Vec<u8> {
@@ -439,13 +443,13 @@ impl TestServer {
                     let mut replay = Vec::new();
                     for window in message.body[8..].chunks_exact(8) {
                         let asked = i64::from_le_bytes(window.try_into().unwrap_or_default());
-                        if let Some((id, marker)) =
+                        if self.unknown_state {
+                            statuses.push(1);
+                        } else if let Some((id, marker)) =
                             self.delivered.iter().find(|(id, _)| *id == asked)
                         {
                             statuses.push(4 | 32);
                             replay.push((*id, *marker));
-                        } else if self.unknown_state {
-                            statuses.push(1);
                         } else if self.received.contains(&asked) {
                             statuses.push(4 | 32);
                         } else {

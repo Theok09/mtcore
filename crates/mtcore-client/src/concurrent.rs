@@ -318,8 +318,11 @@ fn run(
                     route(&mut client, &mut state, item);
                 }
             }
-            Ok(None) => {}
-            Err(ClientError::Timeout) => {}
+            Ok(None) | Err(ClientError::Timeout) => {
+                if client.clock().is_virtual() {
+                    client.clock().sleep(READ_SLICE);
+                }
+            }
             Err(error) if matches!(error, ClientError::Network(_)) && !reconnected => {
                 reconnected = true;
                 recover(&mut client, &mut state);

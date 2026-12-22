@@ -5,6 +5,10 @@ use std::time::{Duration, Instant};
 pub trait Clock: Send + Sync {
     fn now(&self) -> Instant;
     fn sleep(&self, duration: Duration);
+
+    fn is_virtual(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -65,6 +69,10 @@ impl Clock for VirtualClock {
 
     fn sleep(&self, duration: Duration) {
         self.advance(duration);
+    }
+
+    fn is_virtual(&self) -> bool {
+        true
     }
 }
 

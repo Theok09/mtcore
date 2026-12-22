@@ -2072,3 +2072,134 @@ fn recovery_never_extends_past_the_callers_deadline() {
     drop(engine);
     let _ = handle.join();
 }
+
+fn scripted_session(
+    nonce: u8,
+    random: u8,
+) -> (
+    MtProtoClient,
+    support::TestServer,
+    std::sync::Arc<mtcore_client::VirtualClock>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().unwrap();
+    let (key_sender, key_receiver) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let server = mock_server(stream, nonce, random).handshake();
+        key_sender.send(server.auth_key.clone()).ok();
+        thread::sleep(Duration::from_millis(900));
+    });
+    let mut client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 4)).expect("connect");
+    let auth_key = key_receiver.recv().expect("key");
+    let session = client.session().expect("session");
+    let salt = session.salt();
+    let session_id = session.session_id();
+    let clock = std::sync::Arc::new(mtcore_client::VirtualClock::new());
+    client.swap_clock(clock.clone());
+    let server = support::TestServer::new(auth_key, salt, session_id);
+    let _ = handle;
+    (client, server, clock)
+}
+
+fn scripted_link(
+    mut server: support::TestServer,
+    transport: Transport,
+) -> mtcore_client::scripted::ScriptedLink {
+    use mtcore_client::scripted::{Event, ScriptedLink};
+    let mut link = ScriptedLink::new(transport);
+    link.on_send(Box::new(move |frame: &[u8]| {
+        server
+            .handle(frame)
+            .into_iter()
+            .map(|frame| Event::Deliver { frame, pieces: 1 })
+            .collect()
+    }));
+    link
+}
+
+#[test]
+fn a_scripted_request_is_answered_without_real_time_passing() {
+    let (mut client, server, clock) = scripted_session(0x46, 18);
+    client.swap_link(Box::new(scripted_link(server, Transport::Intermediate)));
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let started = std::time::Instant::now();
+    let pending = engine
+        .submit(
+            vec![0x01, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    let body = pending.wait().expect("answer");
+    assert_eq!(body, vec![0x01, 0xa5, 0, 0]);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(clock.elapsed(), Duration::ZERO);
+    drop(engine);
+}
+
+#[test]
+fn a_fragmented_scripted_answer_is_reassembled() {
+    use mtcore_client::scripted::{Event, ScriptedLink};
+    let (mut client, mut server, _clock) = scripted_session(0x47, 19);
+    let mut link = ScriptedLink::new(Transport::Intermediate);
+    link.on_send(Box::new(move |frame: &[u8]| {
+        server
+            .handle(frame)
+            .into_iter()
+            .map(|frame| Event::Deliver { frame, pieces: 4 })
+            .collect()
+    }));
+    client.swap_link(Box::new(link));
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let pending = engine
+        .submit(
+            vec![0x02, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    assert_eq!(pending.wait().expect("answer"), vec![0x02, 0xa5, 0, 0]);
+    drop(engine);
+}
+
+#[test]
+fn a_lost_response_is_recovered_from_the_reporting_status() {
+    let (mut client, mut server, _clock) = scripted_session(0x48, 20);
+    server.lose_response = true;
+    client.swap_link(Box::new(scripted_link(server, Transport::Intermediate)));
+    let engine = ConcurrentClient::start_full(client, 4, usize::MAX, Some(Duration::from_secs(30)))
+        .expect("engine");
+    let pending = engine
+        .submit(
+            vec![0x03, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(100),
+        )
+        .expect("submit");
+    let body = pending.wait().unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(body, vec![0x03, 0xa5, 0, 0]);
+    drop(engine);
+}
+
+#[test]
+fn an_unknown_state_is_reported_instead_of_being_retransmitted() {
+    let (mut client, mut server, _clock) = scripted_session(0x49, 21);
+    server.lose_response = true;
+    server.unknown_state = true;
+    client.swap_link(Box::new(scripted_link(server, Transport::Intermediate)));
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let pending = engine
+        .submit(
+            vec![0x04, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(100),
+        )
+        .expect("submit");
+    match pending.wait() {
+        Err(ClientError::Unconfirmed { .. }) | Err(ClientError::DeadlineExceeded) => {}
+        other => panic!("expected an honest failure, got {other:?}"),
+    }
+    drop(engine);
+}

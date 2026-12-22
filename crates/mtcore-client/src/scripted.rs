@@ -147,25 +147,28 @@ impl Link for ScriptedLink {
         };
         match event {
             Event::Deliver { frame, pieces } => {
-                let chunk = frame.len().div_ceil(pieces);
-                let first = chunk.min(frame.len());
-                self.trace
-                    .push(format!("deliver {} bytes of {}", first, frame.len()));
-                self.inbound.extend_from_slice(&frame[..first]);
-                if first < frame.len() {
-                    let mut rest = frame[first..].to_vec();
-                    let mut remaining = pieces - 1;
-                    while remaining > 0 && !rest.is_empty() {
-                        let step = rest.len().div_ceil(remaining);
-                        self.script.push_front(Event::Deliver {
-                            frame: rest[..step].to_vec(),
-                            pieces: 1,
-                        });
-                        rest.drain(..step);
-                        remaining -= 1;
-                    }
+                let pieces = pieces.max(1).min(frame.len().max(1));
+                let step = frame.len().div_ceil(pieces).max(1);
+                let mut chunks: Vec<Vec<u8>> =
+                    frame.chunks(step).map(|chunk| chunk.to_vec()).collect();
+                let first = if chunks.is_empty() {
+                    Vec::new()
+                } else {
+                    chunks.remove(0)
+                };
+                for chunk in chunks.into_iter().rev() {
+                    self.script.push_front(Event::Deliver {
+                        frame: chunk,
+                        pieces: 1,
+                    });
                 }
-                Ok(first)
+                self.trace.push(format!(
+                    "deliver {} of {} bytes",
+                    first.len(),
+                    first.len() + self.script.len()
+                ));
+                self.inbound.extend_from_slice(&first);
+                Ok(first.len())
             }
             Event::Nothing => {
                 self.trace.push("nothing".to_string());

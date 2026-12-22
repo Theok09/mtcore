@@ -435,7 +435,11 @@ impl MtProtoClient {
             self.engine
                 .encode(&request, false, self.now(), &mut self.random)?;
         self.transport.send(&payload, &[], false)?;
+        let deadline = self.clock.now() + Duration::from_secs(5);
         loop {
+            if self.clock.now() >= deadline {
+                return Err(ClientError::Timeout);
+            }
             let incoming = self.read_incoming()?;
             for item in incoming {
                 match item {
@@ -954,6 +958,7 @@ impl MtProtoClient {
                         match self.engine.decode_into(data, out, at) {
                             Ok(()) => decoded = !out.is_empty(),
                             Err(error) => {
+                                eprintln!("client decode error: {error:?}");
                                 failure = Some(match error {
                                     mtcore_protocol::EngineError::Session(
                                         mtcore_protocol::SessionError::MemoryExhausted,
@@ -976,6 +981,7 @@ impl MtProtoClient {
                 return Ok(Some(()));
             }
             match self.transport.read_more() {
+                Ok(0) => return Ok(None),
                 Ok(_) => {}
                 Err(NetworkError::Io(error))
                     if matches!(
@@ -993,6 +999,9 @@ impl MtProtoClient {
     }
 
     pub(crate) fn read_frame(&mut self) -> Result<Option<Vec<Incoming>>, ClientError> {
+        if !self.deferred.is_empty() {
+            return Ok(Some(std::mem::take(&mut self.deferred)));
+        }
         let at = unix_time().saturating_add(self.clock_offset);
         let mut decoded: Option<Vec<Incoming>> = None;
         let mut failure: Option<ClientError> = None;
@@ -1019,6 +1028,7 @@ impl MtProtoClient {
                 return Ok(Some(incoming));
             }
             match self.transport.read_more() {
+                Ok(0) => return Ok(None),
                 Ok(_) => {}
                 Err(NetworkError::Io(error))
                     if matches!(
@@ -1264,6 +1274,7 @@ fn next_frame(transport: &mut dyn mtcore_network::Link) -> Result<Vec<u8>, Clien
             return Ok(frame);
         }
         match transport.read_more() {
+            Ok(0) => return Err(ClientError::Timeout),
             Ok(_) => {}
             Err(NetworkError::Io(error))
                 if matches!(
