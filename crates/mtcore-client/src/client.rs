@@ -422,7 +422,17 @@ impl MtProtoClient {
     }
 
     pub fn invoke(&mut self, body: &[u8]) -> Result<Vec<u8>, ClientError> {
-        self.round_trip(None, true, Some(body))
+        if let Some(deadline) = self.call_deadline {
+            if deadline.is_zero() {
+                return Err(ClientError::DeadlineExceeded);
+            }
+            self.set_read_timeout(self.config.timeout.min(deadline))?;
+        }
+        let result = self.round_trip(None, true, Some(body));
+        if self.call_deadline.is_some() {
+            self.set_read_timeout(self.config.timeout)?;
+        }
+        result
     }
 
     pub fn request_update_state(&mut self) -> Result<UpdateState, ClientError> {
@@ -720,6 +730,12 @@ impl MtProtoClient {
                     Ok(()) => {}
                     Err(ClientError::Timeout) => {
                         self.restore_incoming(incoming);
+                        if self
+                            .call_deadline
+                            .is_some_and(|deadline| started.elapsed() >= deadline)
+                        {
+                            return Err(ClientError::DeadlineExceeded);
+                        }
                         if !scheduler.can_retry() {
                             if request_id != 0 {
                                 return Err(ClientError::Unconfirmed {
@@ -799,6 +815,12 @@ impl MtProtoClient {
                     Ok(()) => incoming,
                     Err(ClientError::Timeout) => {
                         self.restore_incoming(incoming);
+                        if self
+                            .call_deadline
+                            .is_some_and(|deadline| started.elapsed() >= deadline)
+                        {
+                            return Err(ClientError::DeadlineExceeded);
+                        }
                         self.engine.expire(request_id);
                         let status = self
                             .query_message_state(&[request_id])

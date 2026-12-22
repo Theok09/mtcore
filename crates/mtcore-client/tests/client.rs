@@ -1705,8 +1705,8 @@ fn a_request_whose_body_left_the_outbox_is_not_retransmitted() {
             connections: 1,
         },
     );
-    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_millis(300), 3))
-        .expect("connect");
+    let mut client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 3)).expect("connect");
     client.set_outbox_limit(0);
     match client.invoke(&[0xad, 0x5b, 0xad, 0x5b]) {
         Err(ClientError::Unconfirmed { .. }) => {}
