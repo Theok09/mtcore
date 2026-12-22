@@ -1,0 +1,73 @@
+ige encrypt 192B                    0.231 us/op
+ige cipher setup                    0.143 us/op
+ige encrypt prepared 192B           0.077 us/op
+ige decrypt 192B                    0.214 us/op
+sha256 192B                         0.114 us/op
+seeded random from system           1.369 us/op
+padding keystream 64B               0.021 us/op
+padding stream 49B                  0.026 us/op
+session message keys                0.059 us/op
+frame allocation 240B               0.023 us/op
+tl encode+decode                    0.081 us/op
+transport parse                    23.133 GB/s
+session seal 128B                   0.628 us/op
+session open 128B                   0.414 us/op
+session open 4KiB                   901.3 MB/s
+session seal 4KiB                  1104.9 MB/s
+open latency                   p50   0.417 p95   0.458 p99   0.459 us
+rpc dispatch                        0.000 us/op
+schema parse                        3.039 ms/op (2356 constructors)
+schema decode 2 dcOption            0.034 us/op
+schema decode borrowed 2 dcOption      0.027 us/op
+schema decode latency          p50   0.042 p95   0.042 p99   0.042 us
+session churn                    68085106 sessions/s (248 bytes each)
+session seal allocations             1.03 allocs/op      228.8 bytes/op
+session open allocations             3.01 allocs/op      416.5 bytes/op
+session seal owned allocations       1.00 allocs/op      226.3 bytes/op
+session seal into buffer             0.04 allocs/op        5.5 bytes/op
+frames serial 4KiB x64              984.9 MB/s
+frames parallel 2 workers          1250.3 MB/s
+frames parallel 4 workers          2047.3 MB/s
+frames parallel 8 workers          1651.7 MB/s
+frames policy 4 workers            2801.3 MB/s p50    94.2 us
+frames policy 8 workers            3130.7 MB/s p50    85.8 us
+frames policy cores                3216.1 MB/s p50    81.8 us
+frames pooled 1 workers             995.2 MB/s p50   262.3 us
+frames pooled 2 workers            1751.6 MB/s p50   149.6 us
+frames pooled 4 workers            2824.6 MB/s p50    93.4 us
+frames pooled 8 workers            3143.6 MB/s p50    85.8 us
+frames pooled 16 workers           3153.2 MB/s p50    82.8 us
+frames pooled 32 workers           3096.8 MB/s p50    84.6 us
+decrypt only 1 workers              966.7 MB/s p50   268.8 us
+decrypt only 2 workers             1575.4 MB/s p50   166.6 us
+decrypt only 4 workers             2208.8 MB/s p50   116.2 us
+decrypt only 8 workers             2171.4 MB/s p50   121.0 us
+sha256 baseline 1 workers          2792.5 MB/s p50    93.6 us
+sha256 baseline 2 workers          3701.4 MB/s p50    70.1 us
+sha256 baseline 4 workers          3876.1 MB/s p50    67.9 us
+sha256 baseline 8 workers          2681.2 MB/s p50   102.0 us
+pool round trip 1 jobs               2.84 us p50    2.04 us
+pool round trip 2 jobs               6.00 us p50    6.04 us
+pool round trip 4 jobs              12.17 us p50   10.00 us
+pool round trip 8 jobs              20.82 us p50   20.25 us
+pooled decode 4KiB x64             231.62 allocs/op   546533.9 bytes/op
+decode, one frame serial             2.02 allocs/op     4248.8 bytes/op
+decode, frames cloned              164.00 allocs/op   281064.0 bytes/op
+decode, buffers returned            99.00 allocs/op    12776.0 bytes/op
+frame clone per batch                  65 allocs
+pooled decode with buffers         164.12 allocs/op   281313.0 bytes/op
+scrubbed buffers 8 workers         1532.8 MB/s p50   169.2 us
+unscrubbed buffers 8 workers       2503.2 MB/s p50   104.6 us
+buffer pool reuse                  704.00 us p50   64.00 us
+container 32 messages x120B         4.227 us/op
+container 32 messages x120B          2.00 allocs/op     4456.0 bytes/op
+frames serial 128B x64             2839.1 frames/ms
+frames parallel 4 workers 128B x64     1382.5 frames/ms
+frames pooled 4 workers 128B       2739.8 frames/ms p50    21.8 us
+session seal into buffer (no outbox)       0.00 allocs/op        0.2 bytes/op
+session open into buffer             2.01 allocs/op      224.6 bytes/op
+schema decode allocations            1.00 allocs/op        6.0 bytes/op
+schema borrowed decode allocations       0.00 allocs/op        0.0 bytes/op
+idle CPU                            0.00% over 1.01s blocked on a read
+busy CPU                           96.82% over 1.00s sealing messages
+benchmark binary size                1.10 MiB

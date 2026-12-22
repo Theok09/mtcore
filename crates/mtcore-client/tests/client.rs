@@ -1923,8 +1923,8 @@ fn a_request_with_a_deadline_gives_up_without_unbounded_retries() {
         }
         seen
     });
-    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 8))
-        .expect("connect");
+    let mut client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 8)).expect("connect");
     client.set_call_deadline(Some(Duration::from_millis(400)));
     let started = std::time::Instant::now();
     match client.invoke(&[0xad, 0xde, 0xad, 0x02]) {
@@ -2047,8 +2047,8 @@ fn recovery_never_extends_past_the_callers_deadline() {
             }
         }
     });
-    let client = MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 8))
-        .expect("connect");
+    let client =
+        MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 8)).expect("connect");
     let engine =
         ConcurrentClient::start_full(client, 4, usize::MAX, Some(Duration::from_millis(500)))
             .expect("engine");

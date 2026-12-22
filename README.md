@@ -8,6 +8,10 @@ mtcore separates protocol processing from the network adapter and provides bound
 
 ## Performance
 
+![Apple M5 local benchmark overview](docs/assets/benchmarks/apple-m5-overview.png)
+
+The chart shows one local release-mode run on Apple M5, macOS 27.0.1, rustc 1.100.1, commit `2b6c760` (22 December 2026). It measures synthetic session processing and pooled frame decoding, not Telegram network latency or comparative performance against other clients. [Raw output](docs/assets/benchmarks/apple-m5-2026-12-22.txt) and [methodology](docs/benchmarks.md) are available for inspection.
+
 A 128-byte message costs roughly 0.5-0.7 microseconds to seal and 0.35-0.5 to
 open on an Apple M5 with hardware AES (`aes_armv8` configuration flag), the
 assembly SHA-256 backend, a cached authorization-key hash and a fat-LTO release

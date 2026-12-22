@@ -342,3 +342,9 @@ eight workers: 2772, 2971, 3024, 2903 and 3105 MB/s (median 2971) with a p50
 between 84 and 95 us, and 0.505 us to seal and 0.382 us to open a 128-byte
 message. The spread is the machine, not the change: the pre-abstraction range was
 3006-3176 MB/s for the same measurement.
+
+## Apple M5 chart run — 2026-12-22
+
+![Apple M5 local benchmark overview](assets/benchmarks/apple-m5-overview.png)
+
+The chart was produced from one `cargo run --release --locked -p mtcore-benchmarks` execution on macOS 27.0.1, Apple M5, rustc 1.100.1 and repository commit `2b6c760`. It depicts synthetic local processing; it is not end-to-end network latency or a comparison with another implementation. [Raw benchmark output](assets/benchmarks/apple-m5-2026-12-22.txt) is retained. The renderer is `tools/render_mac_benchmark.py` and requires matplotlib; run it from any working directory with access to the project. Results vary by load and device; one run is not a statistical confidence interval.
