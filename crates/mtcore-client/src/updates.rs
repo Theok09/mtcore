@@ -391,11 +391,12 @@ mod tests {
     fn difference(pts: i32, intermediate: bool) -> Vec<u8> {
         let mut body = Vec::new();
         let constructor = if intermediate {
-            0xa8fb_1981u32
+            0x07c5_2f53u32
         } else {
-            0x00f4_9ca0u32
+            0xb78f_ca40u32
         };
         body.extend_from_slice(&constructor.to_le_bytes());
+        body.extend_from_slice(&0i32.to_le_bytes());
         body.extend_from_slice(&vector(1, &message_empty()));
         body.extend_from_slice(&vector(0, &[]));
         body.extend_from_slice(&vector(

@@ -1,10 +1,11 @@
 use mtcore_client::{
-    ClientConfig, ClientError, CodeDelivery, InitConnection, MtProtoClient, get_password_request,
-    parse_authorization, parse_password, parse_sent_code, persistence,
+    ClientConfig, ClientError, CodeDelivery, InitConnection, MtProtoClient, chat,
+    get_password_request, parse_authorization, parse_password, parse_sent_code, persistence,
 };
 use mtcore_crypto::{RandomSource, RsaPublicKey, SrpParameters, SystemRandom, srp_client};
 use mtcore_framing::Transport;
 use mtcore_types::{MemoryBudget, ResourceLimits};
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -32,7 +33,7 @@ const DEFAULT_DC: i32 = 2;
 const DEFAULT_LAYER: i32 = 181;
 
 fn usage() -> String {
-    "mtcore <check|login> [options]
+    "mtcore <check|login|dialogs|history|send|sync|logout> [options]
 
 connects to a Telegram data centre and reports what came back.
 
@@ -46,10 +47,18 @@ options
   --timeout <seconds>      connect timeout, default 10
 
 login options
+  --interactive            request and enter the code on one connection
   --phone <number>         the number to sign in, in international form
   --hash <phone_code_hash> the hash from the first login step
   --code <code>            the code that arrived on the phone
   --password <password>    the two-step verification password, when the account has one
+
+chat options
+  --peer <spec>            self, user:<id>:<hash>, chat:<id> or channel:<id>:<hash>
+  --text <message>         the message to send
+  --limit <n>              how many dialogs or messages to ask for, default 50
+  --interval <seconds>     how often sync asks for changes, default 2
+  --follow                 keep syncing instead of stopping after one pass
 
 session options
   --session <path>         session file, default $HOME/.mtcore/session
@@ -63,10 +72,16 @@ environment
 
 struct Options {
     session: Option<PathBuf>,
+    peer: Option<String>,
     phone: Option<String>,
+    interactive: bool,
     hash: Option<String>,
     code: Option<String>,
     password: Option<String>,
+    text: Option<String>,
+    limit: i32,
+    interval: Duration,
+    follow: bool,
     dc: i32,
     production: bool,
     transport: Transport,
@@ -90,10 +105,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
         api_id: 0,
         api_hash: String::new(),
         session: None,
+        peer: None,
         phone: None,
+        interactive: false,
         hash: None,
         code: None,
         password: None,
+        text: None,
+        limit: 50,
+        interval: Duration::from_secs(2),
+        follow: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -148,10 +169,26 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--api-hash" => options.api_hash = value()?,
             "--session" => options.session = Some(PathBuf::from(value()?)),
+            "--peer" => options.peer = Some(value()?),
             "--phone" => options.phone = Some(value()?),
+            "--interactive" => options.interactive = true,
             "--hash" => options.hash = Some(value()?),
             "--code" => options.code = Some(value()?),
             "--password" => options.password = Some(value()?),
+            "--text" => options.text = Some(value()?),
+            "--follow" => options.follow = true,
+            "--interval" => {
+                let seconds: u64 = value()?
+                    .parse()
+                    .map_err(|_| "--interval must be a number".to_string())?;
+                options.interval = Duration::from_secs(seconds.max(1));
+            }
+            "--limit" => {
+                let limit: i32 = value()?
+                    .parse()
+                    .map_err(|_| "--limit must be a number".to_string())?;
+                options.limit = limit.clamp(1, 100);
+            }
             other => return Err(format!("unknown option {other}")),
         }
         index += 1;
@@ -334,6 +371,9 @@ fn login(options: Options) -> Result<(), String> {
         .phone
         .clone()
         .ok_or_else(|| "--phone is required for login".to_string())?;
+    if options.interactive && (options.hash.is_some() || options.code.is_some()) {
+        return Err("--interactive requests its own code; omit --hash and --code".to_string());
+    }
     let path = session_path(&options);
     let stored = stored_session(&path)?;
     let mut dc = stored.as_ref().map_or(options.dc, |state| state.dc);
@@ -348,6 +388,7 @@ fn login(options: Options) -> Result<(), String> {
         lang_pack: "",
         lang_code: "en",
     };
+    let mut code = options.code.clone();
     let hash = match options.hash.clone() {
         Some(hash) => hash,
         None => {
@@ -381,16 +422,30 @@ fn login(options: Options) -> Result<(), String> {
             if let Some(timeout) = sent.timeout {
                 println!("next code in {timeout} seconds");
             }
-            println!("phone_code_hash {}", sent.phone_code_hash);
-            println!(
-                "next: mtcore login --phone {phone} --hash {} --code <the code>",
+            if options.interactive {
+                print!("Enter the new code from Telegram: ");
+                io::stdout().flush().map_err(|error| error.to_string())?;
+                let mut input = String::new();
+                io::stdin()
+                    .read_line(&mut input)
+                    .map_err(|error| error.to_string())?;
+                let input = input.trim();
+                if input.is_empty() || !input.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("enter the numeric code from Telegram".to_string());
+                }
+                code = Some(input.to_string());
                 sent.phone_code_hash
-            );
-            client.close().map_err(|error| format!("close: {error}"))?;
-            return Ok(());
+            } else {
+                println!("phone_code_hash {}", sent.phone_code_hash);
+                println!(
+                    "next: mtcore login --phone {phone} --hash {} --code <the code>",
+                    sent.phone_code_hash
+                );
+                client.close().map_err(|error| format!("close: {error}"))?;
+                return Ok(());
+            }
         }
     };
-    let code = options.code.clone();
     let signed = match client.sign_in(&phone, &hash, code.as_deref(), None, &init) {
         Err(ClientError::Migration { dc: target }) => {
             eprintln!("the account lives on data centre {target}, moving there");
@@ -454,6 +509,187 @@ fn login(options: Options) -> Result<(), String> {
     Ok(())
 }
 
+fn peer_option(options: &Options) -> Result<chat::Peer, String> {
+    let raw = options
+        .peer
+        .as_deref()
+        .ok_or_else(|| "--peer is required, for example --peer self".to_string())?;
+    chat::Peer::parse(raw).map_err(|error| error.to_string())
+}
+
+fn random_id() -> Result<i64, String> {
+    let mut random = SystemRandom::new();
+    let mut bytes = [0u8; 8];
+    random
+        .fill(&mut bytes)
+        .map_err(|error| format!("entropy: {error}"))?;
+    Ok(i64::from_le_bytes(bytes))
+}
+
+fn open_session(options: &Options) -> Result<MtProtoClient, String> {
+    let path = session_path(options);
+    let stored = stored_session(&path)?;
+    let dc = stored.as_ref().map_or(options.dc, |state| state.dc);
+    let client = connect(options, dc, stored)?;
+    println!(
+        "connected dc={} network={} session={}",
+        client.dc(),
+        if options.production {
+            "production"
+        } else {
+            "test"
+        },
+        if path.exists() { "restored" } else { "fresh" }
+    );
+    Ok(client)
+}
+
+fn init_for(options: &Options) -> InitConnection<'_> {
+    InitConnection {
+        layer: options.layer,
+        api_id: options.api_id,
+        device_model: "mtcore",
+        system_version: "0.1",
+        app_version: "0.1",
+        system_lang_code: "en",
+        lang_pack: "",
+        lang_code: "en",
+    }
+}
+
+fn show_dialogs(options: &Options) -> Result<(), String> {
+    let mut client = open_session(options)?;
+    let init = init_for(options);
+    let request = chat::get_dialogs_request(options.limit).map_err(|error| error.to_string())?;
+    let body = client
+        .invoke_api(&request, &init)
+        .map_err(|error| format!("messages.getDialogs: {error}"))?;
+    let dialogs = chat::parse_dialogs(&body).map_err(|error| error.to_string())?;
+    for dialog in &dialogs {
+        println!(
+            "{} {:?} top={} unread={}{}",
+            dialog.peer.label(),
+            dialog.title,
+            dialog.top_message,
+            dialog.unread_count,
+            if dialog.pinned { " pinned" } else { "" }
+        );
+    }
+    println!("{} dialogs", dialogs.len());
+    client.close().map_err(|error| format!("close: {error}"))?;
+    Ok(())
+}
+
+fn show_history(options: &Options) -> Result<(), String> {
+    let peer = peer_option(options)?;
+    let mut client = open_session(options)?;
+    let init = init_for(options);
+    let request =
+        chat::get_history_request(&peer, options.limit).map_err(|error| error.to_string())?;
+    let body = client
+        .invoke_api(&request, &init)
+        .map_err(|error| format!("messages.getHistory: {error}"))?;
+    let messages = chat::parse_history(&body).map_err(|error| error.to_string())?;
+    for message in messages.iter().rev() {
+        let text = if message.service {
+            format!("<service {0} bytes>", message.text.len())
+        } else {
+            message.text.clone()
+        };
+        println!(
+            "[{}] {} {} {}: {}",
+            message.id,
+            message.date,
+            if message.out { "out" } else { "in" },
+            message.peer.label(),
+            text
+        );
+    }
+    println!("{} messages", messages.len());
+    client.close().map_err(|error| format!("close: {error}"))?;
+    Ok(())
+}
+
+fn send_text(options: &Options) -> Result<(), String> {
+    let peer = peer_option(options)?;
+    let text = options
+        .text
+        .clone()
+        .ok_or_else(|| "--text is required".to_string())?;
+    let mut client = open_session(options)?;
+    let init = init_for(options);
+    let request = chat::send_message_request(&peer, &text, random_id()?)
+        .map_err(|error| error.to_string())?;
+    client
+        .invoke_api(&request, &init)
+        .map_err(|error| format!("messages.sendMessage: {error}"))?;
+    println!("sent {} bytes to {}", text.len(), peer.label());
+    client.close().map_err(|error| format!("close: {error}"))?;
+    Ok(())
+}
+
+fn sync(options: &Options) -> Result<(), String> {
+    let mut client = open_session(options)?;
+    let init = init_for(options);
+    let body = client
+        .invoke_api(&chat::get_state_request(), &init)
+        .map_err(|error| format!("updates.getState: {error}"))?;
+    let (mut pts, mut qts, mut date) =
+        chat::parse_state(&body).map_err(|error| error.to_string())?;
+    println!("state pts={pts} qts={qts} date={date}");
+    loop {
+        let request =
+            chat::get_difference_request(pts, qts, date).map_err(|error| error.to_string())?;
+        let body = client
+            .invoke_api(&request, &init)
+            .map_err(|error| format!("updates.getDifference: {error}"))?;
+        let difference = chat::parse_difference(&body).map_err(|error| error.to_string())?;
+        for message in &difference.messages {
+            println!(
+                "[{}] {} {} {}: {}",
+                message.id,
+                message.date,
+                if message.out { "out" } else { "in" },
+                message.peer.label(),
+                message.text
+            );
+        }
+        if let Some((next_pts, next_qts, next_date)) = difference.state {
+            pts = next_pts;
+            qts = next_qts;
+            date = next_date;
+        }
+        if !difference.complete {
+            println!("the difference was too long, a full resync is needed");
+            break;
+        }
+        if !options.follow {
+            break;
+        }
+        std::thread::sleep(options.interval);
+    }
+    client.close().map_err(|error| format!("close: {error}"))?;
+    Ok(())
+}
+
+fn log_out(options: &Options) -> Result<(), String> {
+    let path = session_path(options);
+    let mut client = open_session(options)?;
+    let init = init_for(options);
+    client
+        .invoke_api(&chat::log_out_request(), &init)
+        .map_err(|error| format!("auth.logOut: {error}"))?;
+    client.close().map_err(|error| format!("close: {error}"))?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => println!("logged out, removed {path:?}"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("logged out, there was no session file at {path:?}")
+        }
+        Err(error) => return Err(format!("logged out, but {path:?}: {error}")),
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
@@ -461,7 +697,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let command = args[0].clone();
-    let rest = if command == "check" || command == "login" {
+    let known = [
+        "check", "login", "dialogs", "history", "send", "sync", "logout",
+    ];
+    let rest = if known.contains(&command.as_str()) {
         &args[1..]
     } else {
         return match args[0].as_str() {
@@ -482,10 +721,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let outcome = if command == "login" {
-        login(options)
-    } else {
-        run(options)
+    let outcome = match command.as_str() {
+        "login" => login(options),
+        "dialogs" => show_dialogs(&options),
+        "history" => show_history(&options),
+        "send" => send_text(&options),
+        "sync" => sync(&options),
+        "logout" => log_out(&options),
+        _ => run(options),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

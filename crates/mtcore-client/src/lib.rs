@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod binding;
+pub mod chat;
 pub mod client;
 pub mod clock;
 mod concurrent;

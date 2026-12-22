@@ -4,6 +4,9 @@ mtcore is an open-source Rust toolkit for MTProto 2.0, maintained by the Smurf t
 
 The protocol core runs independently of the network adapter. Bounded parsing and deterministic simulation help integrators verify resource limits and connection behavior. The native CLI provides `mtcore check` to connect to a data centre and retrieve its configuration. See the [architecture overview](docs/architecture-overview.md).
 
+## Integration
+
+Use `mtcore-client` for a native Rust connection or `mtcore-protocol` with your own I/O adapter. The [integration guide for developers and coding agents](llms.txt) includes a pinned Cargo dependency, public entry points and verification commands.
 
 ## Performance
 
@@ -78,6 +81,24 @@ and exits 0 only when the handshake and `help.getConfig` both succeed. `--addres
 dials a local tunnel instead of the data centre, which is the supported way to run
 it behind a transparent SOCKS or SSH forward; there is no in-process proxy
 setting.
+
+The chat path is a small set of commands over the same session:
+
+```sh
+mtcore dialogs                                   # peers, titles, unread counts
+mtcore history --peer self --limit 20            # newest messages in a peer
+mtcore send --peer self --text "note to self"    # text message
+mtcore sync --follow --interval 2                # updates.getState then getDifference
+mtcore logout                                    # auth.logOut and remove the session
+```
+
+Peers are written as `self`, `user:<id>:<hash>`, `chat:<id>` or
+`channel:<id>:<hash>`, exactly the form `dialogs` prints, so an access hash never
+has to be typed by hand. `sync` is the same path as recovery after a dropped
+connection: it asks for the difference from the stored `pts`/`qts` and prints new
+messages, and it reports when the difference is too long and a full resync is
+needed. Responses are decoded with the vendored schema, so an unknown constructor
+is an error rather than a silently skipped message.
 
 Linux binaries are static musl builds, 1.3 MB for x86-64 and 1.2 MB for aarch64:
 

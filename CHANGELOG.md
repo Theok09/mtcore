@@ -30,6 +30,16 @@
 - Versioned session persistence: atomic rename, checksum, permissions of 0600,
   and rejection of truncated, foreign or newer files.
 
+### Chat
+
+- `mtcore dialogs`, `history`, `send`, `sync` and `logout`: dialogs and history
+  parsed through the schema, text messages with a random id, difference-based
+  sync from `pts`/`qts` with too-long detection, and logout that removes the
+  sealed session.
+- Peers are `self`, `user:<id>:<hash>`, `chat:<id>` or `channel:<id>:<hash>`, and
+  every response is decoded rather than pattern-matched, so an unknown
+  constructor surfaces instead of silently losing a message.
+
 ### Tooling
 
 - `mtcore login`: send a code, sign in, complete two-step verification through

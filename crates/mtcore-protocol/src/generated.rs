@@ -2125,9 +2125,9 @@ pub mod ids {
     pub const UPDATES_CHANNEL_DIFFERENCE_EMPTY: u32 = 0x3e11affb;
     pub const UPDATES_CHANNEL_DIFFERENCE_TOO_LONG: u32 = 0xa4bcc6fe;
     pub const UPDATES_COMBINED: u32 = 0x725b04c3;
-    pub const UPDATES_DIFFERENCE: u32 = 0x00f49ca0;
+    pub const UPDATES_DIFFERENCE: u32 = 0xb78fca40;
     pub const UPDATES_DIFFERENCE_EMPTY: u32 = 0x5d75a138;
-    pub const UPDATES_DIFFERENCE_SLICE: u32 = 0xa8fb1981;
+    pub const UPDATES_DIFFERENCE_SLICE: u32 = 0x07c52f53;
     pub const UPDATES_DIFFERENCE_TOO_LONG: u32 = 0x4afe8f6d;
     pub const UPDATES_GET_CHANNEL_DIFFERENCE: u32 = 0x03173d78;
     pub const UPDATES_GET_DIFFERENCE: u32 = 0x19c2f763;

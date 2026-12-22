@@ -78,7 +78,8 @@ fn summarizes_an_update_difference() {
     update.extend_from_slice(&41i32.to_le_bytes());
     update.extend_from_slice(&1i32.to_le_bytes());
     let mut body = Vec::new();
-    body.extend_from_slice(&0x00f4_9ca0u32.to_le_bytes());
+    body.extend_from_slice(&0xb78f_ca40u32.to_le_bytes());
+    body.extend_from_slice(&0i32.to_le_bytes());
     for _ in 0..2 {
         body.extend_from_slice(&0x1cb5_c415u32.to_le_bytes());
         body.extend_from_slice(&0u32.to_le_bytes());

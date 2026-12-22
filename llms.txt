@@ -1,0 +1,23 @@
+# mtcore
+
+> Open-source Rust toolkit for MTProto 2.0 from the Smurf team. Use the Rust client library to build applications that talk to Telegram, or the CLI to verify connectivity.
+
+Use `mtcore-client` for native TCP sessions and RPC. The public entry point is `mtcore_client::MtProtoClient`. Use `mtcore-protocol` if you supply your own network I/O, or `mtcore-tl`, `mtcore-schema` and `mtcore-framing` for narrower wire-format tasks.
+
+For a reproducible integration, pin a published Git tag and check its public exports. For example, add this under `[dependencies]` in Cargo.toml:
+
+```toml
+mtcore-client = { git = "https://github.com/Theok09/mtcore", tag = "v0.1.2" }
+```
+
+From a repository checkout, run `cargo test --workspace --locked` for workspace verification or `cargo run --locked -p mtcore-client --example test_dc_handshake` for a live test data-centre handshake and ping. The live handshake example can run without account credentials. Commands that sign in or operate on a user account require the user's explicit intent. Keep API credentials, login codes and session keys outside repository files and logs.
+
+Treat the selected tag's CLI help and library exports as authoritative for available features. Verify account and messaging workflows independently before advertising them as supported.
+
+## Integration references
+
+- [README and CLI commands](README.md)
+- [Client public exports](crates/mtcore-client/src/lib.rs)
+- [Architecture overview](docs/architecture-overview.md)
+- [Interoperability and remaining work](docs/remaining-work.md)
+- [Release tags](https://github.com/Theok09/mtcore/releases)
