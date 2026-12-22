@@ -5,10 +5,11 @@ use mtcore_client::{
 use mtcore_crypto::{RandomSource, RsaPublicKey, SrpParameters, SystemRandom, srp_client};
 use mtcore_framing::Transport;
 use mtcore_types::{MemoryBudget, ResourceLimits};
+use std::io::BufRead;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 const TEST_DC_KEY: &str = "-----BEGIN RSA PUBLIC KEY-----\n\
@@ -33,7 +34,7 @@ const DEFAULT_DC: i32 = 2;
 const DEFAULT_LAYER: i32 = 181;
 
 fn usage() -> String {
-    "mtcore <check|login|dialogs|history|send|sync|logout> [options]
+    "mtcore <check|login|dialogs|history|send|sync|logout|keygen> [options]
 
 connects to a Telegram data centre and reports what came back.
 
@@ -47,11 +48,14 @@ options
   --timeout <seconds>      connect timeout, default 10
 
 login options
-  --interactive            request and enter the code on one connection
+  --interactive            ask for the code and the password on the terminal instead
   --phone <number>         the number to sign in, in international form
   --hash <phone_code_hash> the hash from the first login step
   --code <code>            the code that arrived on the phone
   --password <password>    the two-step verification password, when the account has one
+
+session options
+  --keychain               use the macOS keychain for the session key (keygen too)
 
 chat options
   --peer <spec>            self, user:<id>:<hash>, chat:<id> or channel:<id>:<hash>
@@ -82,6 +86,7 @@ struct Options {
     limit: i32,
     interval: Duration,
     follow: bool,
+    keychain: bool,
     dc: i32,
     production: bool,
     transport: Transport,
@@ -115,6 +120,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         limit: 50,
         interval: Duration::from_secs(2),
         follow: false,
+        keychain: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -177,6 +183,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--password" => options.password = Some(value()?),
             "--text" => options.text = Some(value()?),
             "--follow" => options.follow = true,
+            "--keychain" => options.keychain = true,
             "--interval" => {
                 let seconds: u64 = value()?
                     .parse()
@@ -230,8 +237,58 @@ fn session_path(options: &Options) -> PathBuf {
     })
 }
 
+const KEYCHAIN_SERVICE: &str = "mtcore-session";
+
+fn keychain_key() -> Option<String> {
+    if std::env::consts::OS != "macos" {
+        return None;
+    }
+    let output = Command::new("security")
+        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    Some(text.trim().to_string())
+}
+
+fn store_keychain_key(hex: &str) -> Result<(), String> {
+    if std::env::consts::OS != "macos" {
+        return Err("the keychain is only available on macOS".to_string());
+    }
+    let account = std::env::var("USER").unwrap_or_else(|_| "mtcore".to_string());
+    let status = Command::new("security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-s",
+            KEYCHAIN_SERVICE,
+            "-a",
+            &account,
+            "-w",
+            hex,
+        ])
+        .status()
+        .map_err(|error| format!("security: {error}"))?;
+    if !status.success() {
+        return Err("security refused to store the key".to_string());
+    }
+    Ok(())
+}
+
+fn hex_key() -> Option<String> {
+    if let Ok(raw) = std::env::var("MTCORE_SESSION_KEY") {
+        if !raw.is_empty() {
+            return Some(raw);
+        }
+    }
+    keychain_key()
+}
+
 fn session_key() -> Option<[u8; 32]> {
-    let raw = std::env::var("MTCORE_SESSION_KEY").ok()?;
+    let raw = hex_key()?;
     if raw.len() != 64 {
         return None;
     }
@@ -350,6 +407,17 @@ fn run(options: Options) -> Result<(), String> {
 }
 
 fn password_option(options: &Options) -> Result<String, String> {
+    if options.password.is_none() && options.interactive {
+        if let Ok(stored) = std::env::var("MTCORE_LOGIN_PASSWORD") {
+            if !stored.is_empty() {
+                return Ok(stored);
+            }
+        }
+        let typed = read_line("password: ", true)?;
+        if !typed.is_empty() {
+            return Ok(typed);
+        }
+    }
     if options.password.is_some() {
         eprintln!(
             "note: a password on the command line is visible to other processes; prefer MTCORE_LOGIN_PASSWORD"
@@ -515,6 +583,43 @@ fn peer_option(options: &Options) -> Result<chat::Peer, String> {
         .as_deref()
         .ok_or_else(|| "--peer is required, for example --peer self".to_string())?;
     chat::Peer::parse(raw).map_err(|error| error.to_string())
+}
+
+fn read_line(prompt: &str, hidden: bool) -> Result<String, String> {
+    let mut stderr = std::io::stderr();
+    eprint!("{prompt}");
+    stderr.flush().ok();
+    let restore = hidden && std::env::consts::OS != "windows";
+    if restore {
+        Command::new("stty").arg("-echo").status().ok();
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    if restore {
+        Command::new("stty").arg("echo").status().ok();
+        eprintln!();
+    }
+    read.map_err(|error| format!("stdin: {error}"))?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+fn keygen(options: &Options) -> Result<(), String> {
+    let mut random = SystemRandom::new();
+    let mut key = [0u8; 32];
+    random
+        .fill(&mut key)
+        .map_err(|error| format!("entropy: {error}"))?;
+    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    if options.keychain {
+        store_keychain_key(&hex)?;
+        println!(
+            "generated a session key and stored it in the macOS keychain as {KEYCHAIN_SERVICE}"
+        );
+    } else {
+        println!("{hex}");
+        println!("export MTCORE_SESSION_KEY={hex}");
+    }
+    Ok(())
 }
 
 fn random_id() -> Result<i64, String> {
@@ -698,7 +803,7 @@ fn main() -> ExitCode {
     }
     let command = args[0].clone();
     let known = [
-        "check", "login", "dialogs", "history", "send", "sync", "logout",
+        "check", "login", "dialogs", "history", "send", "sync", "logout", "keygen",
     ];
     let rest = if known.contains(&command.as_str()) {
         &args[1..]
@@ -728,6 +833,7 @@ fn main() -> ExitCode {
         "send" => send_text(&options),
         "sync" => sync(&options),
         "logout" => log_out(&options),
+        "keygen" => keygen(&options),
         _ => run(options),
     };
     match outcome {

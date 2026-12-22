@@ -68,6 +68,13 @@ mtcore login --phone +15551234                                   # sends the cod
 mtcore login --phone +15551234 --hash <hash> --code <code>       # signs in
 ```
 
+`--interactive` asks for the code, and for the password when the account has one,
+on the terminal instead of the command line, so nothing sensitive reaches the
+process list; the password prompt turns terminal echo off while it is typed. The
+session key is read from `MTCORE_SESSION_KEY` or, when that is unset, from the
+macOS keychain under the `mtcore-session` item; `mtcore keygen --keychain`
+generates one and stores it there.
+
 If the account has two-step verification, the second step reports it and takes
 `--password` or `MTCORE_LOGIN_PASSWORD`; the SRP proof is computed locally from
 `account.getPassword` parameters and the session is written only after the

@@ -44,7 +44,9 @@
 
 - `mtcore login`: send a code, sign in, complete two-step verification through
   SRP, follow a data-centre migration, and store the session sealed with a
-  caller-supplied key.
+  caller-supplied key. `--interactive` asks for the code and password on the
+  terminal, and `keygen --keychain` keeps the session key in the macOS keychain,
+  which the client reads when `MTCORE_SESSION_KEY` is unset.
 - `mtcore` binary with a `check` command that connects to a data centre, runs
   `help.getConfig` and reports the result, with layers, transports, obfuscation,
   address override for tunnels and environment-based credentials. Static musl

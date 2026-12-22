@@ -2449,6 +2449,18 @@ fn repeated_drop_responder(
             }
             continue;
         }
+        if matches!(
+            constructor,
+            0x62d6_b869 | 0x62d6_b459 | 0x7abe_77ec | 0x7d86_1a08
+        ) {
+            continue;
+        }
+        if matches!(
+            constructor,
+            0x62d6_b869 | 0x62d6_b459 | 0x7abe_77ec | 0x7d86_1a08
+        ) {
+            continue;
+        }
         let mut count = drops.lock().unwrap();
         if *count < 2 {
             *count += 1;
@@ -2533,4 +2545,90 @@ fn a_held_answer_is_not_overwritten_by_later_traffic() {
     assert_eq!(third.wait().expect("third"), vec![0x63, 0xa5, 0, 0]);
     assert_eq!(held.wait().expect("held"), vec![0x61, 0xa5, 0, 0]);
     drop(engine);
+}
+
+#[test]
+fn a_dropped_send_is_resent_without_a_second_execution_of_the_same_id() {
+    let (mut client, server, _clock) = scripted_session(0x52, 30);
+    let drops = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    {
+        let drops = drops.clone();
+        client.swap_link(Box::new(scripted_link_custom(
+            &server,
+            Transport::Intermediate,
+            move |server, messages| drop_once_responder(server, messages, &drops),
+        )));
+    }
+    {
+        let shared = server.clone();
+        let drops = drops.clone();
+        client.set_link_factory(Box::new(move || {
+            let drops = drops.clone();
+            Box::new(scripted_link_custom(
+                &shared,
+                Transport::Intermediate,
+                move |server, messages| drop_once_responder(server, messages, &drops),
+            ))
+        }));
+    }
+    let engine = ConcurrentClient::start_full(client, 4, usize::MAX, Some(Duration::from_secs(30)))
+        .expect("engine");
+    let pending = engine
+        .submit(vec![0x71, 0xa5, 0x00, 0x00], true, Duration::from_secs(10))
+        .expect("submit");
+    assert_eq!(pending.wait().expect("answer"), vec![0x71, 0xa5, 0, 0]);
+    drop(engine);
+    let server = server.lock().unwrap();
+    assert_eq!(server.executed, vec![0x71]);
+    assert_eq!(server.answered.len(), 1);
+    let mut ids = server.received.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), server.received.len());
+}
+
+fn drop_once_responder(
+    server: &mut support::TestServer,
+    messages: Vec<support::ServerMessage>,
+    drops: &std::sync::Arc<std::sync::Mutex<usize>>,
+) -> Vec<mtcore_client::scripted::Event> {
+    use mtcore_client::scripted::Event;
+    let mut out = Vec::new();
+    for message in messages {
+        if message.body.len() < 4 {
+            continue;
+        }
+        let constructor = u32::from_le_bytes(message.body[..4].try_into().unwrap_or_default());
+        if constructor == 0xda69_fb52 {
+            let asked = message.body[8..].chunks_exact(8).count();
+            let statuses = vec![2u8; asked];
+            if !statuses.is_empty() {
+                out.push(Event::Deliver {
+                    frame: server.state_info(message.msg_id, &statuses),
+                    pieces: 1,
+                });
+            }
+            continue;
+        }
+        if matches!(
+            constructor,
+            0x62d6_b869 | 0x62d6_b459 | 0x7abe_77ec | 0x7d86_1a08
+        ) {
+            continue;
+        }
+        let mut count = drops.lock().unwrap();
+        if *count == 0 {
+            *count += 1;
+            out.push(Event::Disconnect);
+            continue;
+        }
+        drop(count);
+        server.executed.push(message.body[0]);
+        server.answered.push(message.msg_id);
+        out.push(Event::Deliver {
+            frame: server.result(message.msg_id, &[message.body[0], 0xa5, 0, 0]),
+            pieces: 1,
+        });
+    }
+    out
 }

@@ -485,7 +485,7 @@ impl TestServer {
                     }
                     continue;
                 }
-                0x62d6_b869 | 0x7abe_77ec | 0x7d86_1a08 => continue,
+                0x62d6_b869 | 0x62d6_b459 | 0x7abe_77ec | 0x7d86_1a08 => continue,
                 _ => {}
             }
             let marker = message.body[0];
