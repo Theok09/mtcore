@@ -131,6 +131,27 @@ because the release profile is `panic = "abort"`, so a panic is a crash.
     recovery. Conformance needs vectors for salt rotation, message-id windows,
     container ordering, `gzip_packed` nesting and `msgs_state_info` edge cases.
 
+## Error policy
+
+`ClientError` is the only thing the CLI prints, and the rule for what it may say
+is:
+
+- `Rpc { code, message }` is printed verbatim, because it is the server's own
+  verdict and a client that hides it cannot be debugged. It never contains a
+  secret: the server sees the session, not the key.
+- `FloodWait { seconds }` is surfaced with the number, never silently slept
+  through, so the operator knows the account is rate limited.
+- `Migration { dc }` is followed during login and surfaced everywhere else; it
+  is not an error the operator should work around by hand.
+- `Unconfirmed`, `DeadlineExceeded`, `BadMessage` and `RetriesExhausted` are
+  final: the request may or may not have executed, and the caller is told
+  exactly that instead of a retry that could double-execute.
+- `OutOfMemory`, `Overloaded`, `Cancelled` and `Aborted` are local and safe to
+  replay by the caller.
+- No error path prints a code, password, session key or plaintext body. The one
+  value the login flow prints is `phone_code_hash`, which the server requires
+  back and which is useless without the code that arrives separately.
+
 ## What this maps to in public standards
 
 - NIST SSDF (SP 800-218): the CI jobs, the vendor/lock policy and the release

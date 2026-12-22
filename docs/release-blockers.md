@@ -160,6 +160,7 @@ Open and blocking:
 | Media transfer | upload and download are not implemented | design, then a live test with a real file |
 | DC migration | the client reports `Migration { dc }` and stops | connect-to-target-DC, `exportAuthorization`/`importAuthorization`, and a test that moves an account |
 | Update handling | `updates`/`updatesCombined` are handed to the caller undecoded | sequence handling, gap detection and a stored-difference test |
+| A per-connection cost ceiling | limits bound each frame, not a stream of frames that each fit; a peer can keep the client busy without ever breaking one limit | a token bucket per connection with a test that a flood degrades throughput rather than memory |
 | An enforced ceiling on inbound reply storage | the byte budget bounds queued requests and the buffer pool bounds retained outbound bodies, but a reply body is stored without consulting any budget, so a peer that answers with a large payload is only bounded by `ResourceLimits::max_frame_bytes` | a per-client retained-inbound budget with a simultaneous-exhaustion test |
 | Session persistence across process restart | `ResumeState` is in memory only | a versioned on-disk format with the same validation as in memory |
 | Sustainned stress against a real connection | the loopback harness reaches 20,000 requests and is parameterised, but a long-lived run against Telegram itself has not happened | a machine that can run `MTCORE_STRESS_REQUESTS=1000000` against a real peer and report p50/p95/p99/p999, RSS and CPU |
