@@ -113,3 +113,5 @@ The project uses the existing `MIT OR Apache-2.0` package license designation. D
 A separate, optional [Telethon-based experiment](experiments/telegram-test-dc/README.md) can connect to Telegram test DC 2 and, only when explicitly requested, log in or send a message to the test account itself. It is not integrated with the Rust core.
 
 The native [TCP transport adapter](docs/network-adapter.md) has loopback tests, and `MtProtoClient` completes an authorization-key handshake, encrypted `ping`, `get_future_salts`, `help.getNearestDc` and `help.getConfig` against Telegram test DC 2 and production DC 2, over both the plain and the obfuscated transport. `auth.sendCode` framing is verified live; login, the two-factor step and media upload have not been run and need a test account. Persistent session recovery exists, and the data-centre list is parsed from the live configuration, but a real migration has not been observed.
+
+Windows backend and CI limitations are recorded in [Windows CI status](docs/windows-ci-status.md).
