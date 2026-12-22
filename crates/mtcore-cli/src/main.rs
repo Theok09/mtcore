@@ -329,11 +329,28 @@ fn store_session(client: &MtProtoClient, options: &Options) -> Result<PathBuf, S
     Ok(path)
 }
 
+fn renew_protocol_session(
+    mut state: mtcore_client::ResumeState,
+) -> Result<mtcore_client::ResumeState, String> {
+    let session_id = loop {
+        let candidate = random_id()?;
+        if candidate != 0 && candidate != state.session.session_id {
+            break candidate;
+        }
+    };
+    state.session.session_id = session_id;
+    state.session.seq_no = 0;
+    state.session.last_msg_id = 0;
+    Ok(state)
+}
+
 fn connect(
     options: &Options,
     dc: i32,
     resume: Option<mtcore_client::ResumeState>,
 ) -> Result<MtProtoClient, String> {
+    let resume = resume.map(renew_protocol_session).transpose()?;
+    let dc = resume.as_ref().map_or(dc, |state| state.dc);
     let address = options.address.unwrap_or_else(|| data_centre(options, dc));
     let key = if options.production {
         PRODUCTION_KEY
@@ -759,12 +776,19 @@ fn sync(options: &Options) -> Result<(), String> {
                 message.text
             );
         }
-        if let Some((next_pts, next_qts, next_date)) = difference.state {
-            pts = next_pts;
-            qts = next_qts;
+        if let Some(next) = difference.state {
+            if !difference.complete && next == (pts, qts, date) {
+                return Err(
+                    "updates.getDifference returned a slice without advancing state".into(),
+                );
+            }
+            (pts, qts, date) = next;
+            if !difference.complete {
+                continue;
+            }
+        } else if let Some(next_date) = difference.empty_date {
             date = next_date;
-        }
-        if !difference.complete {
+        } else if !difference.complete {
             println!("the difference was too long, a full resync is needed");
             break;
         }

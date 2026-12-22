@@ -133,6 +133,7 @@ pub struct DifferenceView {
     pub messages: Vec<MessageView>,
     pub other_updates: usize,
     pub state: Option<(i32, i32, i32)>,
+    pub empty_date: Option<i32>,
     pub complete: bool,
 }
 
@@ -418,12 +419,16 @@ pub fn parse_difference(body: &[u8]) -> Result<DifferenceView, ChatError> {
     let name = value
         .object_name()
         .ok_or_else(|| ChatError::Unexpected("not an object".to_string()))?;
-    if name == "updates.differenceTooLong" {
+    if matches!(
+        name,
+        "updates.differenceTooLong" | "updates.differenceEmpty"
+    ) {
         return Ok(DifferenceView {
             messages: Vec::new(),
             other_updates: 0,
             state: None,
-            complete: false,
+            empty_date: value.field("date").and_then(Value::as_int),
+            complete: name == "updates.differenceEmpty",
         });
     }
     if name != "updates.difference" && name != "updates.differenceSlice" {
@@ -456,6 +461,7 @@ pub fn parse_difference(body: &[u8]) -> Result<DifferenceView, ChatError> {
         messages,
         other_updates,
         state,
+        empty_date: None,
         complete: name == "updates.difference",
     })
 }
@@ -574,13 +580,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_an_empty_difference_as_caught_up() {
+        let mut writer = TlWriter::new(12);
+        writer.write_u32(0x5d75_a138).unwrap();
+        writer.write_i32(1_700_000_001).unwrap();
+        writer.write_i32(7).unwrap();
+        let difference = parse_difference(&writer.into_vec()).expect("empty difference");
+        assert!(difference.complete);
+        assert!(difference.messages.is_empty());
+        assert_eq!(difference.state, None);
+        assert_eq!(difference.empty_date, Some(1_700_000_001));
+    }
+
+    #[test]
     fn parses_a_difference_with_one_message() {
         let mut writer = TlWriter::new(256);
-        writer.write_u32(0xb78f_ca40).unwrap();
-        writer.write_i32(0).unwrap();
+        writer.write_u32(0x00f4_9ca0).unwrap();
         writer.write_u32(0x1cb5_c415).unwrap();
         writer.write_i32(1).unwrap();
-        writer.write_u32(0x95ef_6f2b).unwrap();
+        writer.write_u32(0x9434_5242).unwrap();
         writer.write_i32(0).unwrap();
         writer.write_i32(0).unwrap();
         writer.write_i32(21).unwrap();

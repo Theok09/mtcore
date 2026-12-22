@@ -256,6 +256,7 @@ pub mod ids {
     pub const BOOL_FALSE: u32 = 0xbc799737;
     pub const BOOL_TRUE: u32 = 0x997275b5;
     pub const BOOST: u32 = 0x4b3e14d6;
+    pub const BOOST_2: u32 = 0x2a1c8c71;
     pub const BOTS_ACCESS_SETTINGS: u32 = 0xdd1fbf93;
     pub const BOTS_ADD_PREVIEW_MEDIA: u32 = 0x17aeb75a;
     pub const BOTS_ALLOW_SEND_MESSAGE: u32 = 0xf132e3ef;
@@ -303,6 +304,7 @@ pub mod ids {
     pub const BOT_APP_NOT_MODIFIED: u32 = 0x5da674b7;
     pub const BOT_APP_SETTINGS: u32 = 0xc99b1950;
     pub const BOT_BUSINESS_CONNECTION: u32 = 0x8f34b2f5;
+    pub const BOT_BUSINESS_CONNECTION_2: u32 = 0x896433b4;
     pub const BOT_COMMAND: u32 = 0xc27ac8c7;
     pub const BOT_COMMAND_SCOPE_CHATS: u32 = 0x6fe1a881;
     pub const BOT_COMMAND_SCOPE_CHAT_ADMINS: u32 = 0xb9aa606a;
@@ -327,6 +329,7 @@ pub mod ids {
     pub const BOT_PREVIEW_MEDIA: u32 = 0x23e91ba3;
     pub const BOT_VERIFICATION: u32 = 0xf93cd45c;
     pub const BOT_VERIFIER_SETTINGS: u32 = 0xb0cd6617;
+    pub const BROADCAST_REVENUE_BALANCES: u32 = 0x8438f1c6;
     pub const BUSINESS_AWAY_MESSAGE: u32 = 0xef156a5c;
     pub const BUSINESS_AWAY_MESSAGE_SCHEDULE_ALWAYS: u32 = 0xc9b9e2b9;
     pub const BUSINESS_AWAY_MESSAGE_SCHEDULE_CUSTOM: u32 = 0xcc4d9ecc;
@@ -479,11 +482,14 @@ pub mod ids {
     pub const CHANNEL_PARTICIPANTS_MENTIONS: u32 = 0xe04b5ceb;
     pub const CHANNEL_PARTICIPANTS_RECENT: u32 = 0xde3f3c79;
     pub const CHANNEL_PARTICIPANTS_SEARCH: u32 = 0x0656ac4b;
+    pub const CHANNEL_PARTICIPANT_2: u32 = 0xc00c07c0;
     pub const CHANNEL_PARTICIPANT_ADMIN: u32 = 0x34c3bb53;
     pub const CHANNEL_PARTICIPANT_BANNED: u32 = 0xd5f0ad91;
+    pub const CHANNEL_PARTICIPANT_BANNED_2: u32 = 0x6df8014e;
     pub const CHANNEL_PARTICIPANT_CREATOR: u32 = 0x2fe601d3;
     pub const CHANNEL_PARTICIPANT_LEFT: u32 = 0x1b03f006;
     pub const CHANNEL_PARTICIPANT_SELF: u32 = 0xa9478a1a;
+    pub const CHANNEL_PARTICIPANT_SELF_2: u32 = 0x35a8bfa7;
     pub const CHAT: u32 = 0x41cbf256;
     pub const CHATLISTS_CHATLIST_INVITE: u32 = 0xf10ece2f;
     pub const CHATLISTS_CHATLIST_INVITE_ALREADY: u32 = 0xfa87f659;
@@ -510,6 +516,7 @@ pub mod ids {
     pub const CHAT_INVITE: u32 = 0x5c9d3702;
     pub const CHAT_INVITE_ALREADY: u32 = 0x5a686d7c;
     pub const CHAT_INVITE_EXPORTED: u32 = 0xa22cbd96;
+    pub const CHAT_INVITE_EXPORTED_2: u32 = 0x0ab4a819;
     pub const CHAT_INVITE_IMPORTER: u32 = 0x8c5adfd9;
     pub const CHAT_INVITE_PEEK: u32 = 0x61695cb0;
     pub const CHAT_INVITE_PUBLIC_JOIN_REQUESTS: u32 = 0xed107ab7;
@@ -517,8 +524,11 @@ pub mod ids {
     pub const CHAT_PARTICIPANT: u32 = 0x38e79fde;
     pub const CHAT_PARTICIPANTS: u32 = 0x3cbc93f8;
     pub const CHAT_PARTICIPANTS_FORBIDDEN: u32 = 0x8763d3e1;
+    pub const CHAT_PARTICIPANT_2: u32 = 0xc02d4007;
     pub const CHAT_PARTICIPANT_ADMIN: u32 = 0x0360d5d2;
+    pub const CHAT_PARTICIPANT_ADMIN_2: u32 = 0xa0933f5b;
     pub const CHAT_PARTICIPANT_CREATOR: u32 = 0xe1f867b8;
+    pub const CHAT_PARTICIPANT_CREATOR_2: u32 = 0xe46bcee4;
     pub const CHAT_PHOTO: u32 = 0x1c6e1c11;
     pub const CHAT_PHOTO_EMPTY: u32 = 0x37c1011c;
     pub const CHAT_REACTIONS_ALL: u32 = 0x52928bca;
@@ -580,7 +590,9 @@ pub mod ids {
     pub const DIALOG: u32 = 0xfc89f7f3;
     pub const DIALOG_2: u32 = 0xd58a08c6;
     pub const DIALOG_FILTER: u32 = 0xaa472651;
+    pub const DIALOG_FILTER_2: u32 = 0x5fb5523b;
     pub const DIALOG_FILTER_CHATLIST: u32 = 0x96537bd7;
+    pub const DIALOG_FILTER_CHATLIST_2: u32 = 0x9fe28ea4;
     pub const DIALOG_FILTER_DEFAULT: u32 = 0x363293ae;
     pub const DIALOG_FILTER_SUGGESTED: u32 = 0x77744d4a;
     pub const DIALOG_FOLDER: u32 = 0x71bd134c;
@@ -653,10 +665,12 @@ pub mod ids {
     pub const GEO_POINT_EMPTY: u32 = 0x1117dd5f;
     pub const GLOBAL_PRIVACY_SETTINGS: u32 = 0xfe41b34f;
     pub const GROUP_CALL: u32 = 0xefb2b617;
+    pub const GROUP_CALL_2: u32 = 0xd597650c;
     pub const GROUP_CALL_DISCARDED: u32 = 0x7780bcb4;
     pub const GROUP_CALL_DONOR: u32 = 0xee430c85;
     pub const GROUP_CALL_MESSAGE: u32 = 0x1a8afc7e;
     pub const GROUP_CALL_PARTICIPANT: u32 = 0x2a3dc7ac;
+    pub const GROUP_CALL_PARTICIPANT_2: u32 = 0xeba636fe;
     pub const GROUP_CALL_PARTICIPANT_VIDEO: u32 = 0x67753ac8;
     pub const GROUP_CALL_PARTICIPANT_VIDEO_SOURCE_GROUP: u32 = 0xdcb118b7;
     pub const GROUP_CALL_STREAM_CHANNEL: u32 = 0x80eb48af;
@@ -1728,6 +1742,7 @@ pub mod ids {
     pub const PEER_NOTIFY_SETTINGS: u32 = 0x99622c0c;
     pub const PEER_SELF_LOCATED: u32 = 0xf8ec284b;
     pub const PEER_SETTINGS: u32 = 0xf47741f7;
+    pub const PEER_SETTINGS_2: u32 = 0xacd66c5e;
     pub const PEER_STORIES: u32 = 0x9a35e999;
     pub const PEER_USER: u32 = 0x59511722;
     pub const PENDING_SUGGESTION: u32 = 0xe7e82e12;
@@ -2184,8 +2199,10 @@ pub mod ids {
     pub const UPDATES_CHANNEL_DIFFERENCE_TOO_LONG: u32 = 0xa4bcc6fe;
     pub const UPDATES_COMBINED: u32 = 0x725b04c3;
     pub const UPDATES_DIFFERENCE: u32 = 0xb78fca40;
+    pub const UPDATES_DIFFERENCE_2: u32 = 0x00f49ca0;
     pub const UPDATES_DIFFERENCE_EMPTY: u32 = 0x5d75a138;
     pub const UPDATES_DIFFERENCE_SLICE: u32 = 0x07c52f53;
+    pub const UPDATES_DIFFERENCE_SLICE_2: u32 = 0xa8fb1981;
     pub const UPDATES_DIFFERENCE_TOO_LONG: u32 = 0x4afe8f6d;
     pub const UPDATES_GET_CHANNEL_DIFFERENCE: u32 = 0x03173d78;
     pub const UPDATES_GET_DIFFERENCE: u32 = 0x19c2f763;
@@ -2215,13 +2232,17 @@ pub mod ids {
     pub const UPDATE_BOT_STOPPED: u32 = 0xc4870a49;
     pub const UPDATE_BOT_WEBHOOK_JSON: u32 = 0x8317c0c3;
     pub const UPDATE_BOT_WEBHOOK_JSONQUERY: u32 = 0x9b9240a6;
+    pub const UPDATE_BROADCAST_REVENUE_TRANSACTIONS: u32 = 0xdfd961f5;
     pub const UPDATE_BUSINESS_BOT_CALLBACK_QUERY: u32 = 0x1ea2fda7;
     pub const UPDATE_CHANNEL: u32 = 0x635b4c09;
     pub const UPDATE_CHANNEL_AVAILABLE_MESSAGES: u32 = 0xb23fc698;
     pub const UPDATE_CHANNEL_MESSAGE_FORWARDS: u32 = 0xd29a27f4;
     pub const UPDATE_CHANNEL_MESSAGE_VIEWS: u32 = 0xf226ac08;
     pub const UPDATE_CHANNEL_PARTICIPANT: u32 = 0x985d3abb;
+    pub const UPDATE_CHANNEL_PINNED_TOPIC: u32 = 0x192efbe3;
+    pub const UPDATE_CHANNEL_PINNED_TOPICS: u32 = 0xfe198602;
     pub const UPDATE_CHANNEL_READ_MESSAGES_CONTENTS: u32 = 0x25f324f7;
+    pub const UPDATE_CHANNEL_READ_MESSAGES_CONTENTS_2: u32 = 0xea29055d;
     pub const UPDATE_CHANNEL_TOO_LONG: u32 = 0x108d941f;
     pub const UPDATE_CHANNEL_USER_TYPING: u32 = 0x8c88c923;
     pub const UPDATE_CHANNEL_VIEW_FORUM_AS_MESSAGES: u32 = 0x07b68920;
@@ -2244,12 +2265,15 @@ pub mod ids {
     pub const UPDATE_DELETE_QUICK_REPLY: u32 = 0x53e6f1ec;
     pub const UPDATE_DELETE_QUICK_REPLY_MESSAGES: u32 = 0x566fe7cd;
     pub const UPDATE_DELETE_SCHEDULED_MESSAGES: u32 = 0xf2a71983;
+    pub const UPDATE_DELETE_SCHEDULED_MESSAGES_2: u32 = 0x90866cee;
     pub const UPDATE_DIALOG_FILTER: u32 = 0x26ffde7d;
     pub const UPDATE_DIALOG_FILTERS: u32 = 0x3504914f;
     pub const UPDATE_DIALOG_FILTER_ORDER: u32 = 0xa5d72105;
     pub const UPDATE_DIALOG_PINNED: u32 = 0x6e6fe51c;
     pub const UPDATE_DIALOG_UNREAD_MARK: u32 = 0xb658f23e;
+    pub const UPDATE_DIALOG_UNREAD_MARK_2: u32 = 0xe16459c3;
     pub const UPDATE_DRAFT_MESSAGE: u32 = 0xedfc111e;
+    pub const UPDATE_DRAFT_MESSAGE_2: u32 = 0x1b49ec6d;
     pub const UPDATE_EDIT_CHANNEL_MESSAGE: u32 = 0x1b3f4df7;
     pub const UPDATE_EDIT_MESSAGE: u32 = 0xe40370a3;
     pub const UPDATE_EMOJI_GAME_INFO: u32 = 0xfb9c547a;
@@ -2260,6 +2284,7 @@ pub mod ids {
     pub const UPDATE_FOLDER_PEERS: u32 = 0x19360dc0;
     pub const UPDATE_GEO_LIVE_VIEWED: u32 = 0x871fb939;
     pub const UPDATE_GROUP_CALL: u32 = 0x9d2216e0;
+    pub const UPDATE_GROUP_CALL_2: u32 = 0x14b24500;
     pub const UPDATE_GROUP_CALL_CHAIN_BLOCKS: u32 = 0xa477288f;
     pub const UPDATE_GROUP_CALL_CONNECTION: u32 = 0x0b783982;
     pub const UPDATE_GROUP_CALL_ENCRYPTED_MESSAGE: u32 = 0xc957a766;
@@ -2271,10 +2296,14 @@ pub mod ids {
     pub const UPDATE_LOGIN_TOKEN: u32 = 0x564fe691;
     pub const UPDATE_MANAGED_BOT: u32 = 0x4880ed9a;
     pub const UPDATE_MESSAGE_EXTENDED_MEDIA: u32 = 0xd5a41724;
+    pub const UPDATE_MESSAGE_EXTENDED_MEDIA_2: u32 = 0x5a73a98c;
     pub const UPDATE_MESSAGE_ID: u32 = 0x4e90bfd6;
     pub const UPDATE_MESSAGE_POLL: u32 = 0xd64c522b;
+    pub const UPDATE_MESSAGE_POLL_2: u32 = 0xaca1657b;
     pub const UPDATE_MESSAGE_POLL_VOTE: u32 = 0x7699f014;
+    pub const UPDATE_MESSAGE_POLL_VOTE_2: u32 = 0x24f40e77;
     pub const UPDATE_MESSAGE_REACTIONS: u32 = 0x1e297bfa;
+    pub const UPDATE_MESSAGE_REACTIONS_2: u32 = 0x5e1b3cb8;
     pub const UPDATE_MONO_FORUM_NO_PAID_EXCEPTION: u32 = 0x9f812b08;
     pub const UPDATE_MOVE_STICKER_SET_TO_TOP: u32 = 0x86fccf85;
     pub const UPDATE_NEW_AUTHORIZATION: u32 = 0x8951abef;
@@ -2312,6 +2341,7 @@ pub mod ids {
     pub const UPDATE_READ_FEATURED_EMOJI_STICKERS: u32 = 0xfb4c496c;
     pub const UPDATE_READ_FEATURED_STICKERS: u32 = 0x571d2742;
     pub const UPDATE_READ_HISTORY_INBOX: u32 = 0x9e84bc99;
+    pub const UPDATE_READ_HISTORY_INBOX_2: u32 = 0x9c974fdf;
     pub const UPDATE_READ_HISTORY_OUTBOX: u32 = 0x2f2f21bf;
     pub const UPDATE_READ_MESSAGES_CONTENTS: u32 = 0xf8227181;
     pub const UPDATE_READ_MONO_FORUM_INBOX: u32 = 0x77b0e372;
@@ -2333,6 +2363,7 @@ pub mod ids {
     pub const UPDATE_SHORT_SENT_MESSAGE: u32 = 0x9015e101;
     pub const UPDATE_SMS_JOB: u32 = 0xf16269d4;
     pub const UPDATE_STARS_BALANCE: u32 = 0x4e80a379;
+    pub const UPDATE_STARS_BALANCE_2: u32 = 0x0fb85198;
     pub const UPDATE_STARS_REVENUE_STATUS: u32 = 0xa584b019;
     pub const UPDATE_STAR_GIFT_AUCTION_STATE: u32 = 0x48e246c2;
     pub const UPDATE_STAR_GIFT_AUCTION_USER_STATE: u32 = 0xdc58f31e;
@@ -2350,6 +2381,7 @@ pub mod ids {
     pub const UPDATE_USER_PHONE: u32 = 0x05492a13;
     pub const UPDATE_USER_STATUS: u32 = 0xe5bdf8de;
     pub const UPDATE_USER_TYPING: u32 = 0x2a17bf5c;
+    pub const UPDATE_USER_TYPING_2: u32 = 0xc01e857f;
     pub const UPDATE_WEB_PAGE: u32 = 0x7f891213;
     pub const UPDATE_WEB_VIEW_RESULT_SENT: u32 = 0x1592b79d;
     pub const UPLOAD_CDN_FILE: u32 = 0xa99fca4f;
@@ -2418,4 +2450,4 @@ pub mod ids {
     pub const WEB_VIEW_RESULT_URL: u32 = 0x4d22ff98;
 }
 
-pub const GENERATED_CONSTRUCTORS: usize = 2415;
+pub const GENERATED_CONSTRUCTORS: usize = 2447;

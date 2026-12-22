@@ -2,6 +2,12 @@
 
 ## 0.1.3
 
+- Add interactive account sign-in, sealed session persistence and macOS Keychain support.
+- Add CLI commands for dialogs, history, text messages, update polling and logout.
+- Start a fresh protocol session for each CLI invocation while reusing the saved authorization key.
+- Decode layer 181 dialog, history and update responses, including empty and paginated update differences.
+- Verify real Telegram sign-in, session reuse, dialog listing, and a Saved Messages send and history read.
+
 - Make disconnect recovery fixtures close the connection after the peer reads the request. The concurrent fixture now reports per-request delivery status and checks for duplicate execution.
 - Clarify the project scope, team attribution, dual licensing and Telegram API terms in the README.
 

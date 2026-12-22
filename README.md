@@ -28,7 +28,7 @@ cores, which a SHA-256 baseline shows independently. Reproduce with
 
 ## Workspace
 
-- `mtcore-cli`: the `mtcore` binary with `check` for configuration queries and `login` for the sign-in flow.
+- `mtcore-cli`: the `mtcore` binary with configuration checks, interactive sign-in, dialog listing, message history, text sending, update polling and logout.
 - `mtcore-types`: shared `ResourceLimits` defaults and fields.
 - `mtcore-buffer`: a logically bounded byte buffer with optional shared logical-byte budget, head-offset consumption and occasional compaction.
 - `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. It carries no schema; recursive decoding lives in `mtcore-schema`.
@@ -61,11 +61,10 @@ cargo run --release -p mtcore-cli -- check --production --obfuscate
 cargo run --release -p mtcore-cli -- check --dc 2 --transport abridged --address 127.0.0.1:8443
 ```
 
-`mtcore login` implements a two-step sign-in path and sealed session storage. Full sign-in with a real account has not yet been verified:
+`mtcore login` supports interactive sign-in and sealed session storage. To sign in to a production account, set the API credentials and session key described below:
 
 ```sh
-mtcore login --phone +15551234                                   # sends the code, prints the hash
-mtcore login --phone +15551234 --hash <hash> --code <code>       # signs in
+mtcore login --production --interactive --phone "+15551234"
 ```
 
 `--interactive` asks for the code, and for the password when the account has one,
@@ -92,20 +91,19 @@ setting.
 The chat path is a small set of commands over the same session:
 
 ```sh
-mtcore dialogs                                   # peers, titles, unread counts
-mtcore history --peer self --limit 20            # newest messages in a peer
-mtcore send --peer self --text "note to self"    # text message
-mtcore sync --follow --interval 2                # updates.getState then getDifference
-mtcore logout                                    # auth.logOut and remove the session
+mtcore dialogs --production --limit 20
+mtcore send --production --peer self --text "note to self"
+mtcore history --production --peer self --limit 20
+mtcore sync --production --follow --interval 2
+mtcore logout --production
 ```
 
 Peers are written as `self`, `user:<id>:<hash>`, `chat:<id>` or
 `channel:<id>:<hash>`, exactly the form `dialogs` prints, so an access hash never
-has to be typed by hand. `sync` is the same path as recovery after a dropped
-connection: it asks for the difference from the stored `pts`/`qts` and prints new
-messages, and it reports when the difference is too long and a full resync is
-needed. Responses are decoded with the vendored schema, so an unknown constructor
-is an error rather than a silently skipped message.
+has to be typed by hand. Use the same `--session` path and key that were used at
+login. Each CLI invocation reuses the saved authorization key and starts a fresh
+protocol session. `sync` fetches the initial update state and polls for changes.
+In follow mode, leave it running to observe messages that arrive after startup.
 
 Linux binaries are static musl builds, 1.3 MB for x86-64 and 1.2 MB for aarch64:
 
@@ -124,7 +122,12 @@ aarch64 one completes a live production handshake.
 
 ## Status
 
-The native client has completed authorization-key negotiation, encrypted ping, and configuration RPCs against Telegram test and production data centres. The login command implements sign-in and sealed session storage. Full account sign-in, session recovery and two-way messaging remain open verification items for a complete Telegram client. See [interop and release work](docs/remaining-work.md) and [Windows CI status](docs/windows-ci-status.md).
+On a real Telegram account, mtcore completed interactive sign-in, reopened the
+sealed session in separate CLI invocations, listed dialogs and sent a message to
+Saved Messages. A separate history request retrieved that message. Update
+polling started successfully against production. Incoming delivery from another
+account, account-level 2FA and broader interoperability remain verification
+items. See [interop and release work](docs/remaining-work.md).
 
 
 ## Fuzzing
