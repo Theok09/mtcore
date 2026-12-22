@@ -398,6 +398,27 @@ impl TestServer {
         self.seal(&body, 1)
     }
 
+    pub fn container(&mut self, entries: &[(i64, &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x73f1_f8dcu32.to_le_bytes());
+        body.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (request_id, payload) in entries {
+            let mut inner = Vec::new();
+            inner.extend_from_slice(&0xf35c_6d01u32.to_le_bytes());
+            inner.extend_from_slice(&request_id.to_le_bytes());
+            inner.extend_from_slice(payload);
+            while inner.len() % 4 != 0 {
+                inner.push(0);
+            }
+            let msg_id = self.next_id();
+            body.extend_from_slice(&msg_id.to_le_bytes());
+            body.extend_from_slice(&1i32.to_le_bytes());
+            body.extend_from_slice(&(inner.len() as i32).to_le_bytes());
+            body.extend_from_slice(&inner);
+        }
+        self.seal(&body, 1)
+    }
+
     pub fn state_info(&mut self, request_id: i64, statuses: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&0x04de_b57du32.to_le_bytes());

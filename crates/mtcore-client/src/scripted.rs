@@ -147,8 +147,9 @@ impl Link for ScriptedLink {
         };
         match event {
             Event::Deliver { frame, pieces } => {
-                let pieces = pieces.max(1).min(frame.len().max(1));
-                let step = frame.len().div_ceil(pieces).max(1);
+                let total = frame.len();
+                let pieces = pieces.max(1).min(total.max(1));
+                let step = total.div_ceil(pieces).max(1);
                 let mut chunks: Vec<Vec<u8>> =
                     frame.chunks(step).map(|chunk| chunk.to_vec()).collect();
                 let first = if chunks.is_empty() {
@@ -163,9 +164,10 @@ impl Link for ScriptedLink {
                     });
                 }
                 self.trace.push(format!(
-                    "deliver {} of {} bytes",
+                    "deliver {} of {} bytes, {} parts left",
                     first.len(),
-                    first.len() + self.script.len()
+                    total,
+                    self.script.len()
                 ));
                 self.inbound.extend_from_slice(&first);
                 Ok(first.len())

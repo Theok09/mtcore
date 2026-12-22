@@ -22,6 +22,10 @@ Closed:
 - Chaos harness proving dropped frames, lost answers, lost state queries, an
   exhausted outbox and a mid-flight disconnect each recover without a duplicate
   execution.
+- A deterministic recovery matrix that needs no handshake and no wall time: a
+  virtual clock, a scripted transport and a server-side fixture drive thirteen
+  scenarios, from exact deadline expiry to repeated disconnects with several
+  requests in flight.
 
 Release gates:
 
@@ -104,15 +108,45 @@ Delivered for deterministic testing:
   `answered` separately, and can lose a response, lose an ack, hold state replies
   or report an unknown state.
 
-Still blocked, with the symptom:
+Two defects stood between that fixture and a deterministic suite, and both are
+closed with a regression test:
 
-- The three scripted scenario tests written against that fixture
-  (partial container, lost response, unknown state) are not in the suite: the
-  client answers `Unconfirmed` instead of settling. The fixture sends the right
-  request id and a status of `4|32`, so the remaining suspect is the reply frame
-  not being accepted by the session at all (salt, sequence parity or message-id
-  window). Reproducing it needs a debug print of the session's decode error, which
-  is the next concrete step.
+- The fixture sealed server frames without the transport length prefix, so every
+  scripted answer stalled the reader. `TestServer::seal` now prepends the
+  four-byte length, which is what makes the fixture readable by the decoder at
+  all.
+- The client spun forever when a link returned `Ok(0)` from a read, so a state
+  query and the worker read loop never advanced the virtual clock. An empty read
+  now means "no frame yet", which is also the honest reading for a transport
+  that reports end of stream through `NetworkError::EndOfStream`, as
+  `TcpTransport` does.
+
+The deterministic recovery matrix now runs without a handshake: `scripted_session`
+restores a session through `ResumeState` instead of a Diffie-Hellman exchange, so
+the fixture costs no wall time, and every scenario is asserted on virtual time:
+
+| scenario | test |
+| --- | --- |
+| an answer arrives with no real time passing | `a_scripted_request_is_answered_without_real_time_passing` |
+| a fragmented answer is reassembled | `a_fragmented_scripted_answer_is_reassembled` |
+| the caller deadline expires at the exact virtual instant | `a_deadline_expires_at_the_instant_the_caller_named` |
+| recovery never extends past the caller deadline | `recovery_never_extends_past_the_callers_deadline` |
+| a partial container is not dispatched early | `a_partial_container_is_not_dispatched_before_it_is_complete` |
+| a mixed state report keeps each status separate | `a_mixed_state_report_keeps_each_status_separate` |
+| out-of-order answers reach the right request | `answers_arriving_out_of_order_reach_the_right_request` |
+| repeated disconnects keep every pending request | `repeated_disconnects_keep_every_pending_request` |
+| a lost response is recovered from the reported status | `a_lost_response_is_recovered_from_the_reporting_status` |
+| a lost ack does not stop the answer | `a_lost_ack_does_not_stop_the_answer` |
+| an unknown state is reported, not retransmitted | `an_unknown_state_is_reported_instead_of_being_retransmitted` |
+| a body past the byte budget is refused, not allocated | `a_request_beyond_the_byte_budget_is_refused_instead_of_allocated` |
+| a held answer is not overwritten by later traffic | `a_held_answer_is_not_overwritten_by_later_traffic` |
+
+Writing those tests found a production defect that no timing-dependent test could
+see: a request sent inside a container had no remembered body, so
+`body_of` returned `None` for every batched message and a lost answer could only
+end as `Unconfirmed`. `Session::encode_entries` now remembers each inner message
+body, and `MtProtoClient::reconnect` re-installs the retained bodies in the new
+engine, so a batched request is resent after a reconnect like any other.
 
 Open and blocking:
 
@@ -123,8 +157,8 @@ Open and blocking:
 | Media transfer | upload and download are not implemented | design, then a live test with a real file |
 | DC migration | the client reports `Migration { dc }` and stops | connect-to-target-DC, `exportAuthorization`/`importAuthorization`, and a test that moves an account |
 | Update handling | `updates`/`updatesCombined` are handed to the caller undecoded | sequence handling, gap detection and a stored-difference test |
+| An enforced ceiling on inbound reply storage | the byte budget bounds queued requests and the buffer pool bounds retained outbound bodies, but a reply body is stored without consulting any budget, so a peer that answers with a large payload is only bounded by `ResourceLimits::max_frame_bytes` | a per-client retained-inbound budget with a simultaneous-exhaustion test |
 | Session persistence across process restart | `ResumeState` is in memory only | a versioned on-disk format with the same validation as in memory |
-| Partially processed containers, mixed states, out-of-order responses | the engine now asks for status on timeout and resends what is missing, but the deterministic test that proves it needs a transport-level injection point rather than a timing-dependent mock | a fault-injection layer under the transport |
 | Sustainned stress against a real connection | the loopback harness reaches 20,000 requests and is parameterised, but a long-lived run against Telegram itself has not happened | a machine that can run `MTCORE_STRESS_REQUESTS=1000000` against a real peer and report p50/p95/p99/p999, RSS and CPU |
 | Seven-day soak | never attempted | a machine that can stay up, with the stress harness running |
 | TDLib differential benchmark | no TDLib build exists here | a container image with a pinned TDLib and a like-for-like harness |

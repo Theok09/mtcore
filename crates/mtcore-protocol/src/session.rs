@@ -440,7 +440,19 @@ impl Session {
             })
             .collect::<Vec<_>>();
         let container_body = container::write_container(&parts)?;
-        self.seal(container_id, container_seq_no, &container_body, random)
+        drop(parts);
+        let mut payload = Vec::new();
+        self.build_payload(
+            &mut payload,
+            container_id,
+            container_seq_no,
+            &container_body,
+            random,
+        )?;
+        for entry in &entries {
+            self.remember(entry.msg_id, entry.seq_no, &entry.body);
+        }
+        Ok(payload)
     }
 
     fn remember(&mut self, msg_id: i64, seq_no: i32, body: &[u8]) {
@@ -506,6 +518,29 @@ impl Session {
             .iter()
             .find(|entry| entry.msg_id == msg_id)
             .map(|entry| entry.body.clone())
+    }
+
+    pub fn retained_bodies(&self) -> Vec<(i64, Vec<u8>)> {
+        self.outbox
+            .iter()
+            .map(|entry| (entry.msg_id, entry.body.clone()))
+            .collect()
+    }
+
+    pub fn restore_bodies(&mut self, entries: Vec<(i64, Vec<u8>)>) {
+        for (msg_id, body) in entries {
+            if self.outbox.iter().any(|entry| entry.msg_id == msg_id) {
+                continue;
+            }
+            if self.outbox.len() >= self.outbox_limit {
+                self.evict_outbox();
+            }
+            self.outbox.push_back(Outgoing {
+                msg_id,
+                seq_no: 0,
+                body,
+            });
+        }
     }
 
     pub fn forget(&mut self, msg_id: i64) {

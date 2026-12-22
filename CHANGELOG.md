@@ -33,6 +33,18 @@
   zero-copy message bodies.
 - Vectored writes for the abridged and intermediate transports.
 
+### Fixed
+
+- A server frame from the test fixture carried no transport length prefix, so no
+  scripted answer could be read.
+- The client spun forever when a link returned an empty read; an empty read is now
+  no frame, which is also how `TcpTransport` reports end of stream.
+- A message sent inside a container had no remembered body, so a lost answer to a
+  batched request could only end as `Unconfirmed`; inner bodies are now kept and
+  re-installed across a reconnect.
+- A caller deadline now bounds each request from the moment it is dispatched
+  instead of only when the request's own window expires.
+
 ### Known limitations
 
 - No media transfer, no update handling beyond exposing the messages, no

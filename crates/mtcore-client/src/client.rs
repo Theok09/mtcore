@@ -174,6 +174,7 @@ pub struct MtProtoClient {
     frame: Vec<u8>,
     incoming: Vec<Incoming>,
     deferred: Vec<Incoming>,
+    link_factory: Option<Box<dyn FnMut() -> Box<dyn mtcore_network::Link> + Send>>,
 }
 
 fn unix_time() -> i64 {
@@ -224,6 +225,7 @@ impl MtProtoClient {
                     frame: Vec::new(),
                     incoming: Vec::new(),
                     deferred: Vec::new(),
+                    link_factory: None,
                 });
             }
             match begin_and_accept(&mut engine, &mut transport, mode, clock, &mut random) {
@@ -268,6 +270,7 @@ impl MtProtoClient {
                 frame: Vec::new(),
                 incoming: Vec::new(),
                 deferred: Vec::new(),
+                link_factory: None,
             });
         }
     }
@@ -303,10 +306,21 @@ impl MtProtoClient {
         self.transport.is_closed()
     }
 
+    pub fn set_link_factory(
+        &mut self,
+        factory: Box<dyn FnMut() -> Box<dyn mtcore_network::Link> + Send>,
+    ) {
+        self.link_factory = Some(factory);
+    }
+
     pub(crate) fn reconnect(&mut self) -> Result<(), ClientError> {
         let state = self.resume_state();
+        let retained = self.engine.retained_bodies();
         let mut random = SystemRandom::new();
-        let transport = open_transport(&self.config, &mut random)?;
+        let transport: Box<dyn mtcore_network::Link> = match self.link_factory.as_mut() {
+            Some(factory) => factory(),
+            None => Box::new(open_transport(&self.config, &mut random)?),
+        };
         let mut engine = ProtocolEngine::new(
             self.config.limits,
             &self.config.budget,
@@ -315,7 +329,8 @@ impl MtProtoClient {
             self.config.test,
         );
         engine.resume(state.auth_key, state.session)?;
-        self.transport = Box::new(transport);
+        engine.restore_bodies(retained);
+        self.transport = transport;
         self.engine = engine;
         Ok(())
     }

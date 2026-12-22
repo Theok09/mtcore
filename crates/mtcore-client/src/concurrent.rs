@@ -366,11 +366,16 @@ fn dispatch_batch(client: &mut MtProtoClient, state: &mut InFlight, batch: &mut 
                 return;
             }
             for (command, message_id) in batch.iter().zip(ids) {
+                let deadline = command
+                    .cutoff
+                    .map_or(client.clock().now() + command.timeout, |cutoff| {
+                        (client.clock().now() + command.timeout).min(cutoff)
+                    });
                 state.waiting.insert(
                     message_id,
                     Waiting {
                         reply: command.reply.clone(),
-                        deadline: client.clock().now() + command.timeout,
+                        deadline,
                         window: command.timeout,
                         cutoff: command.cutoff,
                         bytes: command.body.len(),
@@ -414,7 +419,11 @@ fn dispatch_one(client: &mut MtProtoClient, state: &mut InFlight, command: &Comm
         message_id,
         Waiting {
             reply: command.reply.clone(),
-            deadline: client.clock().now() + command.timeout,
+            deadline: command
+                .cutoff
+                .map_or(client.clock().now() + command.timeout, |cutoff| {
+                    (client.clock().now() + command.timeout).min(cutoff)
+                }),
             window: command.timeout,
             cutoff: command.cutoff,
             bytes,

@@ -266,6 +266,19 @@ impl Engine {
         Ok(session.resend(msg_id, random)?)
     }
 
+    pub fn retained_bodies(&self) -> Vec<(i64, Vec<u8>)> {
+        self.session
+            .as_ref()
+            .map(Session::retained_bodies)
+            .unwrap_or_default()
+    }
+
+    pub fn restore_bodies(&mut self, entries: Vec<(i64, Vec<u8>)>) {
+        if let Some(session) = self.session.as_mut() {
+            session.restore_bodies(entries);
+        }
+    }
+
     pub fn body_of(&self, msg_id: i64) -> Option<Vec<u8>> {
         self.session
             .as_ref()

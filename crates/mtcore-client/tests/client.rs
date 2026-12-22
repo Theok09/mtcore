@@ -2073,44 +2073,89 @@ fn recovery_never_extends_past_the_callers_deadline() {
     let _ = handle.join();
 }
 
+type SharedServer = std::sync::Arc<std::sync::Mutex<support::TestServer>>;
+
 fn scripted_session(
     nonce: u8,
     random: u8,
 ) -> (
     MtProtoClient,
-    support::TestServer,
+    SharedServer,
     std::sync::Arc<mtcore_client::VirtualClock>,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let address = listener.local_addr().unwrap();
-    let (key_sender, key_receiver) = mpsc::channel();
-    let handle = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
-        let server = mock_server(stream, nonce, random).handshake();
-        key_sender.send(server.auth_key.clone()).ok();
-        thread::sleep(Duration::from_millis(900));
+    thread::spawn(move || {
+        if let Ok(stream) = listener.accept() {
+            drop(stream);
+        }
     });
-    let mut client =
-        MtProtoClient::connect(relay_config(address, Duration::from_secs(2), 4)).expect("connect");
-    let auth_key = key_receiver.recv().expect("key");
-    let session = client.session().expect("session");
-    let salt = session.salt();
-    let session_id = session.session_id();
+    let auth_key = AuthKey::new([nonce | 1; 256]);
+    let session_id = 0x5a00_0000i64 + i64::from(nonce);
+    let salt = 0x2b00_0000i64 + i64::from(random);
+    let mut config = relay_config(address, Duration::from_secs(2), 4);
+    config.resume = Some(mtcore_client::ResumeState {
+        auth_key: auth_key.clone(),
+        session: mtcore_protocol::SessionState {
+            session_id,
+            salt,
+            seq_no: 0,
+            last_msg_id: 0,
+        },
+        dc: 2,
+        server_time: 1_783_001_200,
+    });
+    let mut client = MtProtoClient::connect(config).expect("connect");
     let clock = std::sync::Arc::new(mtcore_client::VirtualClock::new());
     client.swap_clock(clock.clone());
-    let server = support::TestServer::new(auth_key, salt, session_id);
-    let _ = handle;
+    let server = std::sync::Arc::new(std::sync::Mutex::new(support::TestServer::new(
+        auth_key, salt, session_id,
+    )));
     (client, server, clock)
 }
 
+fn scripted_link_custom<F>(
+    server: &SharedServer,
+    transport: Transport,
+    mut respond: F,
+) -> mtcore_client::scripted::ScriptedLink
+where
+    F: FnMut(
+            &mut support::TestServer,
+            Vec<support::ServerMessage>,
+        ) -> Vec<mtcore_client::scripted::Event>
+        + Send
+        + 'static,
+{
+    use mtcore_client::scripted::ScriptedLink;
+    let shared = server.clone();
+    let mut link = ScriptedLink::new(transport);
+    link.on_send(Box::new(move |frame: &[u8]| {
+        let mut server = shared.lock().unwrap();
+        let Ok(messages) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            open_client_payload(&server.auth_key, frame)
+        })) else {
+            return Vec::new();
+        };
+        server
+            .received
+            .extend(messages.iter().map(|message| message.msg_id));
+        respond(&mut server, messages)
+    }));
+    link
+}
+
 fn scripted_link(
-    mut server: support::TestServer,
+    server: &SharedServer,
     transport: Transport,
 ) -> mtcore_client::scripted::ScriptedLink {
     use mtcore_client::scripted::{Event, ScriptedLink};
+    let shared = server.clone();
     let mut link = ScriptedLink::new(transport);
     link.on_send(Box::new(move |frame: &[u8]| {
-        server
+        shared
+            .lock()
+            .unwrap()
             .handle(frame)
             .into_iter()
             .map(|frame| Event::Deliver { frame, pieces: 1 })
@@ -2122,7 +2167,7 @@ fn scripted_link(
 #[test]
 fn a_scripted_request_is_answered_without_real_time_passing() {
     let (mut client, server, clock) = scripted_session(0x46, 18);
-    client.swap_link(Box::new(scripted_link(server, Transport::Intermediate)));
+    client.swap_link(Box::new(scripted_link(&server, Transport::Intermediate)));
     let engine = ConcurrentClient::start(client, 4).expect("engine");
     let started = std::time::Instant::now();
     let pending = engine
@@ -2142,10 +2187,12 @@ fn a_scripted_request_is_answered_without_real_time_passing() {
 #[test]
 fn a_fragmented_scripted_answer_is_reassembled() {
     use mtcore_client::scripted::{Event, ScriptedLink};
-    let (mut client, mut server, _clock) = scripted_session(0x47, 19);
+    let (mut client, server, _clock) = scripted_session(0x47, 19);
     let mut link = ScriptedLink::new(Transport::Intermediate);
     link.on_send(Box::new(move |frame: &[u8]| {
         server
+            .lock()
+            .unwrap()
             .handle(frame)
             .into_iter()
             .map(|frame| Event::Deliver { frame, pieces: 4 })
@@ -2166,9 +2213,9 @@ fn a_fragmented_scripted_answer_is_reassembled() {
 
 #[test]
 fn a_lost_response_is_recovered_from_the_reporting_status() {
-    let (mut client, mut server, _clock) = scripted_session(0x48, 20);
-    server.lose_response = true;
-    client.swap_link(Box::new(scripted_link(server, Transport::Intermediate)));
+    let (mut client, server, _clock) = scripted_session(0x48, 20);
+    server.lock().unwrap().lose_response = true;
+    client.swap_link(Box::new(scripted_link(&server, Transport::Intermediate)));
     let engine = ConcurrentClient::start_full(client, 4, usize::MAX, Some(Duration::from_secs(30)))
         .expect("engine");
     let pending = engine
@@ -2185,10 +2232,13 @@ fn a_lost_response_is_recovered_from_the_reporting_status() {
 
 #[test]
 fn an_unknown_state_is_reported_instead_of_being_retransmitted() {
-    let (mut client, mut server, _clock) = scripted_session(0x49, 21);
-    server.lose_response = true;
-    server.unknown_state = true;
-    client.swap_link(Box::new(scripted_link(server, Transport::Intermediate)));
+    let (mut client, server, _clock) = scripted_session(0x49, 21);
+    {
+        let mut server = server.lock().unwrap();
+        server.lose_response = true;
+        server.unknown_state = true;
+    }
+    client.swap_link(Box::new(scripted_link(&server, Transport::Intermediate)));
     let engine = ConcurrentClient::start(client, 4).expect("engine");
     let pending = engine
         .submit(
@@ -2201,5 +2251,292 @@ fn an_unknown_state_is_reported_instead_of_being_retransmitted() {
         Err(ClientError::Unconfirmed { .. }) | Err(ClientError::DeadlineExceeded) => {}
         other => panic!("expected an honest failure, got {other:?}"),
     }
+    drop(engine);
+}
+
+#[test]
+fn a_deadline_expires_at_the_instant_the_caller_named() {
+    let (mut client, server, clock) = scripted_session(0x4a, 22);
+    {
+        let mut server = server.lock().unwrap();
+        server.lose_response = true;
+        server.hold_state = true;
+    }
+    client.swap_link(Box::new(scripted_link(&server, Transport::Intermediate)));
+    let engine =
+        ConcurrentClient::start_full(client, 4, usize::MAX, Some(Duration::from_millis(200)))
+            .expect("engine");
+    let pending = engine
+        .submit(vec![0x06, 0xa5, 0x00, 0x00], true, Duration::from_secs(30))
+        .expect("submit");
+    match pending.wait() {
+        Err(ClientError::DeadlineExceeded) => {}
+        other => panic!("expected the caller deadline, got {other:?}"),
+    }
+    assert_eq!(clock.elapsed(), Duration::from_millis(200));
+    drop(engine);
+}
+
+#[test]
+fn a_partial_container_is_not_dispatched_before_it_is_complete() {
+    let (mut client, server, _clock) = scripted_session(0x4b, 23);
+    client.swap_link(Box::new(scripted_link_custom(
+        &server,
+        Transport::Intermediate,
+        |server, messages| {
+            let entries: Vec<(i64, [u8; 4])> = messages
+                .iter()
+                .filter(|message| message.body.len() >= 4)
+                .map(|message| (message.msg_id, [message.body[0], 0xa5, 0, 0]))
+                .collect();
+            if entries.is_empty() {
+                return Vec::new();
+            }
+            let borrowed: Vec<(i64, &[u8])> = entries
+                .iter()
+                .map(|(id, body)| (*id, body.as_slice()))
+                .collect();
+            vec![mtcore_client::scripted::Event::Deliver {
+                frame: server.container(&borrowed),
+                pieces: 9,
+            }]
+        },
+    )));
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let first = engine
+        .submit(
+            vec![0x11, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    let second = engine
+        .submit(
+            vec![0x12, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    assert_eq!(first.wait().expect("first answer"), vec![0x11, 0xa5, 0, 0]);
+    assert_eq!(
+        second.wait().expect("second answer"),
+        vec![0x12, 0xa5, 0, 0]
+    );
+    drop(engine);
+}
+
+#[test]
+fn a_mixed_state_report_keeps_each_status_separate() {
+    let (mut client, server, _clock) = scripted_session(0x4c, 24);
+    client.swap_link(Box::new(scripted_link_custom(
+        &server,
+        Transport::Intermediate,
+        |server, messages| {
+            let request = match messages.first() {
+                Some(message) => message.msg_id,
+                None => return Vec::new(),
+            };
+            vec![mtcore_client::scripted::Event::Deliver {
+                frame: server.state_info(request, &[4 | 32, 1, 2]),
+                pieces: 1,
+            }]
+        },
+    )));
+    let state = client
+        .query_message_state(&[7, 8, 9])
+        .expect("state report");
+    assert_eq!(state.statuses, vec![36, 1, 2]);
+    drop(client);
+}
+
+#[test]
+fn answers_arriving_out_of_order_reach_the_right_request() {
+    let (mut client, server, _clock) = scripted_session(0x4d, 25);
+    client.swap_link(Box::new(scripted_link_custom(
+        &server,
+        Transport::Intermediate,
+        |server, messages| {
+            let mut out = Vec::new();
+            for message in messages.iter().rev() {
+                if message.body.len() < 4 {
+                    continue;
+                }
+                let marker = message.body[0];
+                out.push(mtcore_client::scripted::Event::Deliver {
+                    frame: server.result(message.msg_id, &[marker, 0xa5, 0, 0]),
+                    pieces: 1,
+                });
+            }
+            out
+        },
+    )));
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let first = engine
+        .submit(
+            vec![0x21, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    let second = engine
+        .submit(
+            vec![0x22, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    assert_eq!(first.wait().expect("first answer"), vec![0x21, 0xa5, 0, 0]);
+    assert_eq!(
+        second.wait().expect("second answer"),
+        vec![0x22, 0xa5, 0, 0]
+    );
+    drop(engine);
+}
+
+#[test]
+fn repeated_disconnects_keep_every_pending_request() {
+    let (mut client, server, _clock) = scripted_session(0x4e, 26);
+    let drops = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    {
+        let drops = drops.clone();
+        client.swap_link(Box::new(scripted_link_custom(
+            &server,
+            Transport::Intermediate,
+            move |server, messages| repeated_drop_responder(server, messages, &drops),
+        )));
+    }
+    {
+        let shared = server.clone();
+        client.set_link_factory(Box::new(move || {
+            let drops = drops.clone();
+            Box::new(scripted_link_custom(
+                &shared,
+                Transport::Intermediate,
+                move |server, messages| repeated_drop_responder(server, messages, &drops),
+            ))
+        }));
+    }
+    let engine = ConcurrentClient::start_full(client, 4, usize::MAX, Some(Duration::from_secs(30)))
+        .expect("engine");
+    let first = engine
+        .submit(vec![0x31, 0xa5, 0x00, 0x00], true, Duration::from_secs(10))
+        .expect("submit");
+    let second = engine
+        .submit(vec![0x32, 0xa5, 0x00, 0x00], true, Duration::from_secs(10))
+        .expect("submit");
+    assert_eq!(first.wait().expect("first answer"), vec![0x31, 0xa5, 0, 0]);
+    assert_eq!(
+        second.wait().expect("second answer"),
+        vec![0x32, 0xa5, 0, 0]
+    );
+    drop(engine);
+}
+
+fn repeated_drop_responder(
+    server: &mut support::TestServer,
+    messages: Vec<support::ServerMessage>,
+    drops: &std::sync::Arc<std::sync::Mutex<usize>>,
+) -> Vec<mtcore_client::scripted::Event> {
+    use mtcore_client::scripted::Event;
+    let mut out = Vec::new();
+    for message in messages {
+        if message.body.len() < 4 {
+            continue;
+        }
+        let constructor = u32::from_le_bytes(message.body[..4].try_into().unwrap_or_default());
+        if constructor == 0xda69_fb52 {
+            let asked = message.body[8..].chunks_exact(8).count();
+            let statuses = vec![2u8; asked];
+            if !statuses.is_empty() {
+                out.push(Event::Deliver {
+                    frame: server.state_info(message.msg_id, &statuses),
+                    pieces: 1,
+                });
+            }
+            continue;
+        }
+        let mut count = drops.lock().unwrap();
+        if *count < 2 {
+            *count += 1;
+            out.push(Event::Disconnect);
+            continue;
+        }
+        drop(count);
+        let marker = message.body[0];
+        out.push(Event::Deliver {
+            frame: server.result(message.msg_id, &[marker, 0xa5, 0, 0]),
+            pieces: 1,
+        });
+    }
+    out
+}
+
+#[test]
+fn a_lost_ack_does_not_stop_the_answer() {
+    let (mut client, server, _clock) = scripted_session(0x4f, 27);
+    server.lock().unwrap().lose_ack = true;
+    client.swap_link(Box::new(scripted_link(&server, Transport::Intermediate)));
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let pending = engine
+        .submit(
+            vec![0x41, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    assert_eq!(
+        pending.wait().expect("answer without ack"),
+        vec![0x41, 0xa5, 0, 0]
+    );
+    drop(engine);
+}
+
+#[test]
+fn a_request_beyond_the_byte_budget_is_refused_instead_of_allocated() {
+    let (mut client, server, _clock) = scripted_session(0x50, 28);
+    server.lock().unwrap().lose_response = true;
+    client.swap_link(Box::new(scripted_link(&server, Transport::Intermediate)));
+    let engine = ConcurrentClient::start_with_budget(client, 4, 64).expect("engine");
+    let refused = engine.submit(vec![0x51; 256], true, Duration::from_millis(100));
+    match refused {
+        Err(ClientError::Overloaded) => {}
+        Err(error) => panic!("expected the byte budget to refuse the body, got {error:?}"),
+        Ok(pending) => match pending.wait() {
+            Err(ClientError::Overloaded) => {}
+            other => panic!("expected the byte budget to refuse the body, got {other:?}"),
+        },
+    }
+    drop(engine);
+}
+
+#[test]
+fn a_held_answer_is_not_overwritten_by_later_traffic() {
+    let (mut client, server, _clock) = scripted_session(0x51, 29);
+    client.swap_link(Box::new(scripted_link(&server, Transport::Intermediate)));
+    let engine = ConcurrentClient::start(client, 4).expect("engine");
+    let held = engine
+        .submit(
+            vec![0x61, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    let second = engine
+        .submit(
+            vec![0x62, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    let third = engine
+        .submit(
+            vec![0x63, 0xa5, 0x00, 0x00],
+            true,
+            Duration::from_millis(200),
+        )
+        .expect("submit");
+    assert_eq!(second.wait().expect("second"), vec![0x62, 0xa5, 0, 0]);
+    assert_eq!(third.wait().expect("third"), vec![0x63, 0xa5, 0, 0]);
+    assert_eq!(held.wait().expect("held"), vec![0x61, 0xa5, 0, 0]);
     drop(engine);
 }
