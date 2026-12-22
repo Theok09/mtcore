@@ -60,6 +60,19 @@
   zero-copy message bodies.
 - Vectored writes for the abridged and intermediate transports.
 
+### Security
+
+- `AuthKey` zeroizes on drop and the SRP password hash and private exponent are
+  cleared after use; `num-bigint` internals remain documented as exempt.
+- Release builds carry `overflow-checks`, measured at no cost to pooled decode
+  (median 3092 MB/s against 3050) and 0.06 microseconds per 128-byte seal.
+- Message keys are compared in constant time.
+- `PooledBuffer::ensure_capacity` copies on write instead of panicking when the
+  buffer is shared, so no library path can abort on a clone.
+- Dependency policy (`cargo deny`) and a 20 second fuzz smoke run on every push,
+  nightly fuzzing with a cached corpus, Miri on the parser crates, and
+  `scripts/release.sh` producing tarballs, a CycloneDX SBOM and SHA-256 sums.
+
 ### Fixed
 
 - A server frame from the test fixture carried no transport length prefix, so no

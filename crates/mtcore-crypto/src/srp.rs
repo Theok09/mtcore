@@ -4,6 +4,7 @@ use crate::hmac::pbkdf2_sha512;
 use crate::numbers::{generator_is_quadratic_residue, is_safe_prime, modpow};
 use num_bigint::BigUint;
 use num_traits::Zero;
+use zeroize::Zeroize;
 
 pub const SRP_MODULUS_BYTES: usize = 256;
 
@@ -91,17 +92,20 @@ pub fn srp_client(
         return Err(CryptoError::InvalidParameters);
     }
     let exponent = BigUint::from_bytes_be(private);
+    let mut exponent_bytes = private.to_vec();
     let public_value = fixed(&BigUint::from_bytes_be(&modpow(
         &generator.to_bytes_be(),
         private,
         parameters.prime,
     )?));
-    let password_value = BigUint::from_bytes_be(&password_hash(
+    let mut hashed = password_hash(
         password,
         parameters.salt1,
         parameters.salt2,
         parameters.iterations,
-    ));
+    );
+    let password_value = BigUint::from_bytes_be(&hashed);
+    hashed.zeroize();
     let verifier = generator.modpow(&password_value, &prime);
     let shared = (multiplier(parameters.prime, parameters.generator) * &verifier) % &prime;
     let base = if server_public >= shared {
@@ -131,6 +135,7 @@ pub fn srp_client(
     proof_input.extend_from_slice(&public_value);
     proof_input.extend_from_slice(&fixed(&server_public));
     proof_input.extend_from_slice(&shared_hash);
+    exponent_bytes.zeroize();
     Ok(SrpProof {
         public: public_value,
         proof: sha256(&proof_input),

@@ -10,6 +10,7 @@ use mtcore_crypto::{
     ige_decrypt, ige_encrypt, is_safe_prime, modpow, sha1,
 };
 use mtcore_tl::{DecodeError, EncodeError, TlReader, TlWriter};
+use zeroize::Zeroize;
 
 pub const KNOWN_DH_PRIME_HEX: &str = "\
 c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f\
@@ -82,11 +83,27 @@ impl From<EncodeError> for HandshakeError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthKey {
     bytes: [u8; AUTH_KEY_BYTES],
     id: i64,
     aux_hash: i64,
+}
+
+impl Drop for AuthKey {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
+impl std::fmt::Debug for AuthKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthKey")
+            .field("id", &self.id)
+            .field("aux_hash", &self.aux_hash)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AuthKey {

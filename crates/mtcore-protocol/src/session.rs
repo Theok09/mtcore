@@ -37,6 +37,7 @@ pub enum SessionError {
     ForeignSession,
     InvalidMessageKey,
     InvalidMessageId,
+    MessageIdOutsideTimeWindow,
     InvalidLength,
     InvalidContainer,
     TooManyMessages,
@@ -63,6 +64,9 @@ impl std::fmt::Display for SessionError {
                 formatter.write_str("message identifier has the wrong parity")
             }
             Self::InvalidLength => formatter.write_str("invalid message length or padding"),
+            Self::MessageIdOutsideTimeWindow => {
+                formatter.write_str("message identifier timestamp is outside the accepted window")
+            }
             Self::InvalidContainer => formatter.write_str("invalid message container"),
             Self::TooManyMessages => formatter.write_str("too many messages in one container"),
             Self::Crypto(error) => write!(formatter, "cryptographic failure: {error}"),
@@ -926,7 +930,7 @@ impl Session {
             return Err(SessionError::InvalidMessageId);
         }
         if self.time_hint != 0 && !crate::recovery::message_id_in_window(msg_id, self.time_hint) {
-            return Err(SessionError::InvalidMessageId);
+            return Err(SessionError::MessageIdOutsideTimeWindow);
         }
         if self.seen.iter().any(|seen| *seen == msg_id) {
             return Ok(());

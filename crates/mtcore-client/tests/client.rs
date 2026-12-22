@@ -726,7 +726,8 @@ fn resumes_a_saved_session_without_a_handshake() {
     let resumed_key = stored.auth_key.clone();
     let resumed_salt = stored.session.salt;
     let resumed_session = stored.session.session_id;
-    let resumed_msg_id = stored.session.last_msg_id;
+    let now = current_unix_time();
+    assert!(now - i64::from(stored.server_time) > 300);
     let second = thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
         stream
@@ -742,7 +743,7 @@ fn resumes_a_saved_session_without_a_handshake() {
             auth_key: resumed_key,
             salt: resumed_salt,
             session_id: resumed_session,
-            msg_id: (1_783_001_186i64 << 32) + 1,
+            msg_id: (now << 32) + 1,
             seq_no: 0,
             random: FixedRandom(0x55),
             prime: None,
@@ -750,7 +751,7 @@ fn resumes_a_saved_session_without_a_handshake() {
         let requests = server.expect_requests();
         let request = requests.last().unwrap();
         server.send_encrypted(&rpc_result(request.msg_id, &[2, 2, 2, 4]), true);
-        let _ = resumed_msg_id;
+        assert!(((request.msg_id >> 32) - now).abs() <= 30);
     });
     let mut resumed = MtProtoClient::connect(ClientConfig {
         address,
@@ -765,6 +766,13 @@ fn resumes_a_saved_session_without_a_handshake() {
     .expect("resume");
     assert_eq!(resumed.invoke(&[5, 6, 7, 8]).unwrap(), vec![2, 2, 2, 4]);
     second.join().unwrap();
+}
+
+fn current_unix_time() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("wall clock")
+        .as_secs() as i64
 }
 
 fn state_info(request_id: i64, statuses: &[u8]) -> Vec<u8> {
@@ -2087,6 +2095,7 @@ fn scripted_session(
     let auth_key = AuthKey::new([nonce | 1; 256]);
     let session_id = 0x5a00_0000i64 + i64::from(nonce);
     let salt = 0x2b00_0000i64 + i64::from(random);
+    let now = current_unix_time();
     let mut config = relay_config(address, Duration::from_secs(2), 4);
     config.resume = Some(mtcore_client::ResumeState {
         auth_key: auth_key.clone(),
@@ -2103,7 +2112,7 @@ fn scripted_session(
     let clock = std::sync::Arc::new(mtcore_client::VirtualClock::new());
     client.swap_clock(clock.clone());
     let server = std::sync::Arc::new(std::sync::Mutex::new(support::TestServer::new(
-        auth_key, salt, session_id,
+        auth_key, salt, session_id, now,
     )));
     (client, server, clock)
 }

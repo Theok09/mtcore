@@ -213,7 +213,7 @@ impl MtProtoClient {
                     config: config.clone(),
                     engine,
                     server_time: resume.server_time,
-                    clock_offset: i64::from(resume.server_time) - unix_time(),
+                    clock_offset: 0,
                     updates: UpdateQueue::default(),
                     random: SeededRandom::from_system()
                         .map_err(|_| ClientError::Crypto(CryptoError::Entropy))?,

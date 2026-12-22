@@ -3,7 +3,7 @@ use mtcore_tl::{EncodeError, TlWriter};
 
 pub const MESSAGES_GET_DIALOGS: u32 = 0xa0f4_cb4f;
 pub const MESSAGES_GET_HISTORY: u32 = 0x4423_e6c5;
-pub const MESSAGES_SEND_MESSAGE: u32 = 0xfef4_8f62;
+pub const MESSAGES_SEND_MESSAGE: u32 = 0x983f_9745;
 pub const AUTH_LOG_OUT: u32 = 0x3e72_ba19;
 pub const UPDATES_GET_STATE: u32 = 0xedd4_882a;
 pub const UPDATES_GET_DIFFERENCE: u32 = 0x19c2_f763;
@@ -465,7 +465,7 @@ mod tests {
     use super::*;
 
     fn write_user(writer: &mut TlWriter, id: i64, hash: i64, first: &str) {
-        writer.write_u32(0x3177_4388).unwrap();
+        writer.write_u32(0x215c_4438).unwrap();
         writer.write_i32(7).unwrap();
         writer.write_i32(0).unwrap();
         writer.write_i64(id).unwrap();
@@ -517,14 +517,13 @@ mod tests {
         writer.write_u32(0x15ba_6c40).unwrap();
         writer.write_u32(0x1cb5_c415).unwrap();
         writer.write_i32(1).unwrap();
-        writer.write_u32(0xfc89_f7f3).unwrap();
+        writer.write_u32(0xd58a_08c6).unwrap();
         writer.write_i32(0).unwrap();
         peer_user(&mut writer, 42);
         writer.write_i32(9).unwrap();
         writer.write_i32(0).unwrap();
         writer.write_i32(0).unwrap();
         writer.write_i32(3).unwrap();
-        writer.write_i32(0).unwrap();
         writer.write_i32(0).unwrap();
         writer.write_i32(0).unwrap();
         writer.write_u32(0x9962_2c0c).unwrap();

@@ -200,12 +200,18 @@ fn parse_constructor(entry: &Json) -> Result<Constructor, SchemaError> {
 
 const VENDORED_SCHEMA: &str = include_str!("../../../schemas/tl-schema.json");
 
+const LAYER_181_CHAT_SCHEMA: &str = include_str!("../../../schemas/layer-181-chat.json");
+
 impl Schema {
     pub fn embedded() -> Result<&'static Schema, SchemaError> {
         static CACHED: std::sync::OnceLock<Result<Schema, SchemaError>> =
             std::sync::OnceLock::new();
         CACHED
-            .get_or_init(|| Schema::parse(VENDORED_SCHEMA))
+            .get_or_init(|| {
+                let mut schema = Schema::parse(VENDORED_SCHEMA)?;
+                schema.extend_from_json(LAYER_181_CHAT_SCHEMA)?;
+                Ok(schema)
+            })
             .as_ref()
             .map_err(|error| *error)
     }
@@ -215,17 +221,24 @@ impl Schema {
     }
 
     pub fn parse(json_text: &str) -> Result<Self, SchemaError> {
-        let root = json::parse(json_text)?;
         let mut schema = Schema::default();
+        schema.extend_from_json(json_text)?;
+        if schema.constructors.is_empty() {
+            return Err(SchemaError::InvalidConstructor);
+        }
+        Ok(schema)
+    }
+
+    fn extend_from_json(&mut self, json_text: &str) -> Result<(), SchemaError> {
+        let root = json::parse(json_text)?;
         let mut add = |entry: &Json| -> Result<(), SchemaError> {
             let constructor = parse_constructor(entry)?;
-            let index = schema.constructors.len();
-            schema.by_id.entry(constructor.id).or_insert(index);
-            schema
-                .by_name
+            let index = self.constructors.len();
+            self.by_id.entry(constructor.id).or_insert(index);
+            self.by_name
                 .entry(constructor.name.clone())
                 .or_insert(index);
-            schema.constructors.push(constructor);
+            self.constructors.push(constructor);
             Ok(())
         };
         for key in ["constructors", "methods"] {
@@ -235,10 +248,7 @@ impl Schema {
                 }
             }
         }
-        if schema.constructors.is_empty() {
-            return Err(SchemaError::InvalidConstructor);
-        }
-        Ok(schema)
+        Ok(())
     }
 
     pub fn len(&self) -> usize {

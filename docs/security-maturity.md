@@ -32,13 +32,15 @@ provide anything a VPN does not.
 | property | value | how it was measured |
 | --- | --- | --- |
 | `unsafe` blocks in first-party code | 0, every crate has `forbid(unsafe_code)` | `grep -rn "unsafe " crates/*/src` |
-| panics reachable from library code | 7 outside test modules, 4 of them in the build-time JSON parser | brace-matched count of `unwrap`/`expect`/`panic!` before each `mod tests` |
+| panics reachable from library code | 0 outside test modules; the only matches are a parser method named `expect` | brace-matched count of `.unwrap()`/`.expect(`/`panic!(` before each `mod tests` |
 | third-party code in the default build | 49 crates, all from crates.io, none with `unsafe` in our call path that we have not reviewed | `cargo tree` |
 | dependency policy | advisories, bans, licences and sources all pass | `cargo deny check` |
 | licence surface | MIT, Apache-2.0, NCSA, BSD-3-Clause | `deny.toml` |
 | session file | sealed with XChaCha20-Poly1305, written atomically, mode 0600, key never stored beside it | `crates/mtcore-client/src/persistence.rs` |
 | session key at rest on macOS | keychain item `mtcore-session`, read only when `MTCORE_SESSION_KEY` is unset | `mtcore keygen --keychain` |
-| fuzz targets | 6, covering TL reader, framing, engine, handshake, session and MTProto parsers | `fuzz/fuzz_targets` |
+| fuzz targets | 6, covering TL reader, framing, engine, handshake, session and MTProto parsers, run for 20 seconds per target on every push and for 30 minutes per target nightly with a cached corpus | `fuzz/fuzz_targets`, `.github/workflows/fuzz-nightly.yml` |
+| Miri | clean on `mtcore-tl`, `mtcore-buffer` and `mtcore-framing` | `cargo +nightly miri test -p mtcore-tl -p mtcore-buffer -p mtcore-framing --locked` |
+| release artifacts | tarballs for both musl targets, a CycloneDX SBOM from `cargo metadata` and SHA-256 checksums, written by `scripts/release.sh` | `./scripts/release.sh` |
 | CI | tests, fmt and clippy on Linux, macOS and Windows; supply-chain and fuzz-smoke jobs | `.github/workflows/ci.yml` |
 | memory limits | frame, buffer, vector, depth and decode limits are resource-limit driven | `mtcore-types::ResourceLimits` |
 
@@ -51,19 +53,25 @@ because the release profile is `panic = "abort"`, so a panic is a crash.
 
 ### P0, before any public binary
 
-1. **Keys are not zeroized on drop.** `AuthKey` and the derived session keys live
-   in ordinary `Vec<u8>`/arrays. The pool scrubs plaintext, nothing scrubs key
-   material. Fix: `Zeroize`/`ZeroizeOnDrop` on `AuthKey`, the SRP password value
-   and temporary key buffers, with a test that a dropped key's memory is zeroed
-   (allocate, drop, read the same address through a pre-registered buffer).
-2. **The seven panics.** Four are in the schema JSON parser, which also runs at
-   build time; make all seven fallible and add a test that the parser rejects
-   malformed input instead of aborting. Reachable-through-the-network panics are
-   a remote denial of service.
-3. **Release build has integer overflow checks off.** `overflow-checks` is unset,
-   so the release profile wraps. Fix: turn checks on for every crate except the
-   hot crypto path, measure the cost, and record the number. If the cost is
-   unacceptable, isolate the exemption to the modules that need it.
+1. ~~**Keys are not zeroized on drop.**~~ Closed for the types this crate owns:
+   `AuthKey` zeroizes in `Drop`, and the SRP password hash and private exponent
+   are zeroized after use. Still open: `num-bigint` keeps the exponent and the
+   verifier in its own heap representation and exposes no way to scrub them from
+   safe Rust, so the security argument there is "cleared when the allocation is
+   reused", not "cleared at drop". Either accept and document that, or move the
+   modular exponentiation to a constant-time implementation that zeroizes.
+2. ~~**The seven panics.**~~ Closed: the count was wrong. Only one was real
+   (`PooledBuffer::ensure_capacity` assumed a unique `Arc` and panicked on a
+   cloned buffer); it now copies on write, and a test covers a shared buffer.
+   The two in the schema compiler became infallible writes. The remaining four
+   matches were a parser method named `expect`, not a panic at all.
+3. ~~**Release build has integer overflow checks off.**~~ Closed: `overflow-checks
+   = true` in the release profile, measured rather than assumed. Five release
+   trials of 64x4 KiB pooled decode on eight workers: 3101.5, 3013.1, 3081.8,
+   3103.4, 3092.2 MB/s, median 3092 against 3050 before the change, inside the
+   run-to-run spread. Sealing a 128-byte message went from 0.48-0.51 to
+   0.54-0.58 microseconds, which is the only visible cost and it does not matter
+   at that scale. No crate is exempt.
 4. ~~**Session key comparison is not constant time.**~~ Closed: the message key
    is compared with an accumulate-XOR loop (`constant_time_eq` in
    `crates/mtcore-protocol/src/session.rs`), and
@@ -77,10 +85,12 @@ because the release profile is `panic = "abort"`, so a panic is a crash.
    verifies that the reviewed lock is what got built. Fix: `cargo vendor` or a
    checksummed lock, `cargo deny` in CI (done), and `cargo build --locked
    --offline` in the release job.
-7. **No signed, reproducible release artifacts.** Define the release job: tag,
-   `--locked`, SBOM (`cargo sbom` or `cargo cyclonedx`), SHA-256 sums published
-   next to the binaries, and a rebuild check on a second machine. This is SLSA
-   level 2 in practice; level 3 needs a hosted builder.
+7. **Signed release artifacts.** `scripts/release.sh` now builds both musl
+   targets `--locked --offline`, writes a CycloneDX SBOM from `cargo metadata`
+   and publishes SHA-256 checksums, and a tag-triggered workflow attaches them to
+   the release. Still open: signing (a key and a signing step), and a rebuild
+   comparison against a second machine. That is SLSA level 2 in practice; level 3
+   needs a hosted builder.
 
 ### P1, before a beta someone else runs
 
@@ -100,8 +110,9 @@ because the release profile is `panic = "abort"`, so a panic is a crash.
     time), SRP proof generation, and the auth-key derivation. Document where
     timing is not constant and why it is not exploitable remotely, or move the
     path to a constant-time implementation.
-12. **Cross-platform CI runs, but not the fuzz or Miri jobs.** Add Miri for the
-    crates without OS dependencies, and a Linux-only `--all-features` run.
+12. **Cross-platform CI runs, but not the fuzz or Miri jobs.** Miri now runs on
+    `mtcore-tl`, `mtcore-buffer` and `mtcore-framing` and was verified locally,
+    clean. A Linux-only `--all-features` run is still missing.
 13. **Loom models for the concurrent engine.** The worker loop, the in-flight map
     and the deadline sweep share state through channels and a mutex. Loom is the
     established way to prove the orderings that tests only sample.

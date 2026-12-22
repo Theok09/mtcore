@@ -262,6 +262,7 @@ dependencies = [
  "num-traits",
  "sha1",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]

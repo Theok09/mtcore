@@ -174,7 +174,7 @@ impl PooledBuffer {
     }
 
     pub fn ensure_capacity(&mut self, needed: usize) -> &mut Vec<u8> {
-        let inner = Arc::get_mut(&mut self.inner).expect("a buffer is unique while it is filled");
+        let inner = Arc::make_mut(&mut self.inner);
         let slot = inner.bytes.get_or_insert_with(Vec::new);
         if slot.capacity() < needed {
             slot.reserve(needed - slot.capacity());
@@ -197,6 +197,16 @@ impl Clone for PooledBuffer {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl Clone for Inner {
+    fn clone(&self) -> Self {
+        Self {
+            bytes: self.bytes.clone(),
+            shared: Arc::clone(&self.shared),
+            reservation: None,
         }
     }
 }
@@ -226,6 +236,19 @@ impl Drop for Inner {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_shared_buffer_copies_instead_of_panicking() {
+        let pool = BufferPool::new(4096, 4);
+        let mut buffer = pool.take();
+        buffer.ensure_capacity(8).extend_from_slice(b"shared!!");
+        let mut copy = buffer.clone();
+        assert!(!buffer.is_unique());
+        copy.ensure_capacity(64).extend_from_slice(b"grown");
+        assert_eq!(copy.len(), 13);
+        assert_eq!(buffer.len(), 8);
+        assert_eq!(buffer.as_slice(), b"shared!!");
+    }
     use super::*;
 
     #[test]

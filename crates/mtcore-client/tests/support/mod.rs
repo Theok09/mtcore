@@ -350,12 +350,12 @@ pub struct TestServer {
 }
 
 impl TestServer {
-    pub fn new(auth_key: AuthKey, salt: i64, session_id: i64) -> Self {
+    pub fn new(auth_key: AuthKey, salt: i64, session_id: i64, unix_time: i64) -> Self {
         Self {
             auth_key,
             salt,
             session_id,
-            next_msg_id: (1_783_001_200i64 << 32) + 1,
+            next_msg_id: (unix_time << 32) + 1,
             random: FixedRandom(31),
             received: Vec::new(),
             executed: Vec::new(),
