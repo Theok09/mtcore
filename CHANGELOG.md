@@ -25,6 +25,13 @@
 - Versioned session persistence: atomic rename, checksum, permissions of 0600,
   and rejection of truncated, foreign or newer files.
 
+### Tooling
+
+- `mtcore` binary with a `check` command that connects to a data centre, runs
+  `help.getConfig` and reports the result, with layers, transports, obfuscation,
+  address override for tunnels and environment-based credentials. Static musl
+  builds for x86-64 and aarch64.
+
 ### Runtime
 
 - Persistent worker pool for parallel frame decryption with an adaptive dispatch

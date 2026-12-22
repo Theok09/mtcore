@@ -1,0 +1,16 @@
+[package]
+name = "mtcore-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mtcore"
+path = "src/main.rs"
+
+[dependencies]
+mtcore-client = { version = "0.1.0", path = "../mtcore-client" }
+mtcore-crypto = { version = "0.1.0", path = "../mtcore-crypto" }
+mtcore-framing = { version = "0.1.0", path = "../mtcore-framing" }
+mtcore-types = { version = "0.1.0", path = "../mtcore-types" }

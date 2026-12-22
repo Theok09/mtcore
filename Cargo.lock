@@ -227,6 +227,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtcore-cli"
+version = "0.1.0"
+dependencies = [
+ "mtcore-client",
+ "mtcore-crypto",
+ "mtcore-framing",
+ "mtcore-types",
+]
+
+[[package]]
 name = "mtcore-client"
 version = "0.1.0"
 dependencies = [

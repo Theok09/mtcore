@@ -18,6 +18,8 @@ cores, which a SHA-256 baseline shows independently. Reproduce with
 
 ## Workspace
 
+- `mtcore-cli`: the `mtcore` binary, a single `check` command that connects, runs
+  `help.getConfig` and reports what came back.
 - `mtcore-types`: shared `ResourceLimits` defaults and fields.
 - `mtcore-buffer`: a logically bounded byte buffer with optional shared logical-byte budget, head-offset consumption and occasional compaction.
 - `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. It carries no schema; recursive decoding lives in `mtcore-schema`.
@@ -42,6 +44,32 @@ cargo run --release -p mtcore-protocol --example session_throughput
 cargo run --locked -p mtcore-client --example test_dc_handshake
 cargo run --locked -p mtcore-client --example live_config
 ```
+
+`mtcore check` is the packaged entry point and prints what came back from a data centre:
+
+```sh
+cargo run --release -p mtcore-cli -- check --production --obfuscate
+cargo run --release -p mtcore-cli -- check --dc 2 --transport abridged --address 127.0.0.1:8443
+```
+
+It reads `MTCORE_API_ID` and `MTCORE_API_HASH`, or takes `--api-id` and `--api-hash`,
+and exits 0 only when the handshake and `help.getConfig` both succeed. `--address`
+dials a local tunnel instead of the data centre, which is the supported way to run
+it behind a transparent SOCKS or SSH forward; there is no in-process proxy
+setting.
+
+Linux binaries are static musl builds, 1.3 MB for x86-64 and 1.2 MB for aarch64:
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=x86_64-linux-musl-gcc \
+cargo build --release -p mtcore-cli --target x86_64-unknown-linux-musl
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-musl-gcc \
+cargo build --release -p mtcore-cli --target aarch64-unknown-linux-musl
+```
+
+The cross linkers come from `brew install messense/macos-cross-toolchains/x86_64-unknown-linux-musl`
+and the aarch64 equivalent; both binaries are verified to start on Linux and the
+aarch64 one completes a live production handshake.
 
 `live_config` needs `MTCORE_API_ID` and `MTCORE_API_HASH` (from `my.telegram.org`), connects to Telegram test DC 2 by default and prints the parsed `help.getConfig`; `MTCORE_PRODUCTION=1` targets production DC 2, `MTCORE_TRANSPORT=abridged|intermediate|full` selects the framing, `MTCORE_LAYER` sets the layer, and `MTCORE_PROBE_LOGIN=1` additionally sends `auth.sendCode` so the login path is exercised without a code. The handshake example accepts `MTCORE_API_ID` to also exercise an API-level query after the handshake; `MTCORE_TEMPORARY_KEY=86400` requests a temporary authorization key and `MTCORE_OBFUSCATE=1` selects the obfuscated transport, which is verified against live Telegram data centres.
 
