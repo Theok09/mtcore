@@ -1,6 +1,6 @@
 # mtcore architecture and engineering overview
 
-mtcore is an experimental Rust implementation of MTProto components. It separates wire parsing, protocol state and network I/O to make each layer testable. It is not yet a complete Telegram client, and no independent security audit or broad production validation is claimed.
+mtcore is a Rust toolkit for MTProto. It separates wire parsing, protocol state and network I/O so that each layer can be integrated and verified independently.
 
 ## Data flow
 
@@ -69,4 +69,4 @@ Source: [benchmark methodology and environment](benchmarks.md). These ranges are
 
 ## Release boundaries
 
-The alpha focuses on the developer-facing `mtcore check` command. The source also contains an experimental login path: live login, session resume and message operations are not validated as a complete user journey. Do not treat this alpha as production-ready. Review [remaining work](remaining-work.md) and the [threat model](threat-model.md) before use.
+The native CLI provides `mtcore check` for data-centre configuration and `mtcore login` for the sign-in flow. The [interop work list](remaining-work.md) tracks account sign-in, session resume and two-way messaging. The [threat model](threat-model.md) records the security assumptions and scope.

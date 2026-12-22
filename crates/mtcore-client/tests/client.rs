@@ -1577,6 +1577,7 @@ fn relay_config(address: std::net::SocketAddr, timeout: Duration, attempts: u32)
 }
 
 fn mock_server(stream: TcpStream, nonce: u8, random: u8) -> MockServer {
+    stream.set_nodelay(true).expect("TCP_NODELAY");
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
@@ -1742,6 +1743,7 @@ fn a_disconnect_during_transmission_is_recovered_on_a_new_connection() {
         }
         let auth_key = first.auth_key.clone();
         let salt = first.salt;
+        drop(first);
         let (mut stream, _) = listener.accept().expect("second connection");
         let mut preamble = [0u8; 4];
         use std::io::Read as _;
@@ -1769,16 +1771,9 @@ fn a_disconnect_during_transmission_is_recovered_on_a_new_connection() {
         }
         executed
     });
-    let address = support::spawn_relay(
-        server_address,
-        support::RelayPlan {
-            drop_client_frame: None,
-            close_after_client_frame: Some(4),
-            connections: 2,
-        },
-    );
-    let mut client = MtProtoClient::connect(relay_config(address, Duration::from_millis(500), 4))
-        .expect("connect");
+    let mut client =
+        MtProtoClient::connect(relay_config(server_address, Duration::from_secs(2), 4))
+            .expect("connect");
     let response = client
         .invoke(&[0xad, 0x6b, 0xad, 0x6b])
         .expect("the answer arrives on the new connection");
@@ -1964,6 +1959,7 @@ fn concurrent_requests_survive_a_disconnect_and_are_executed_once() {
         }
         let auth_key = first.auth_key.clone();
         let salt = first.salt;
+        drop(first);
         let (mut stream, _) = listener.accept().expect("second connection");
         let mut preamble = [0u8; 4];
         use std::io::Read as _;
@@ -1981,41 +1977,29 @@ fn concurrent_requests_survive_a_disconnect_and_are_executed_once() {
             prime: None,
         };
         while let Some(messages) = second.expect_requests_ok() {
-            let mut answered_state = false;
             for message in messages {
                 let constructor = u32::from_le_bytes(message.body[..4].try_into().unwrap());
                 if constructor == 0xda69_fb52 {
-                    eprintln!("state request with {} bytes", message.body.len());
-                    second.send_encrypted(&state_info(message.msg_id, &[4 | 32]), false);
-                    answered_state = true;
-                } else if constructor != 0x62d6_b869 && constructor != 0x7abe_77ec {
+                    let asked = i64::from_le_bytes(message.body[8..16].try_into().unwrap());
+                    let answer = answered.iter().find(|(id, _)| *id == asked);
+                    let status = if answer.is_some() { 4 | 32 } else { 2 };
+                    second.send_encrypted(&state_info(message.msg_id, &[status]), false);
+                    if let Some((id, marker)) = answer {
+                        second.send_encrypted(&rpc_result(*id, &[*marker, 0x5a, 0, 0]), true);
+                    }
+                } else if constructor == 0x0000_7100
+                    || constructor == 0x0000_7101
+                    || constructor == 0x0000_7102
+                {
                     executed += 1;
-                    answered.push((
-                        message.msg_id,
-                        message.body.first().copied().unwrap_or_default(),
-                    ));
+                    let marker = message.body[0];
+                    second.send_encrypted(&rpc_result(message.msg_id, &[marker, 0x5a, 0, 0]), true);
                 }
-            }
-            if answered_state {
-                for (id, marker) in answered.clone() {
-                    second.send_encrypted(&rpc_result(id, &[marker, 0x5a, 0x00, 0x00]), true);
-                }
-            }
-            if answered.len() >= 6 {
-                break;
             }
         }
         executed
     });
-    let address = support::spawn_relay(
-        server_address,
-        support::RelayPlan {
-            drop_client_frame: None,
-            close_after_client_frame: Some(4),
-            connections: 2,
-        },
-    );
-    let client = MtProtoClient::connect(relay_config(address, Duration::from_millis(600), 6))
+    let client = MtProtoClient::connect(relay_config(server_address, Duration::from_secs(2), 6))
         .expect("connect");
     let engine = ConcurrentClient::start(client, 4).expect("engine");
     let mut pending = Vec::new();
@@ -2036,7 +2020,7 @@ fn concurrent_requests_survive_a_disconnect_and_are_executed_once() {
     }
     drop(engine);
     let executed = handle.join().expect("server");
-    assert!(executed >= 3, "the server executed {executed} messages");
+    assert_eq!(executed, 3);
 }
 
 #[test]

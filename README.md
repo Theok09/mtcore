@@ -1,10 +1,9 @@
 # mtcore
 
-A Rust foundation for MTProto, structured as a sans-I/O workspace. It implements transport framing, the MTProto 2.0 authorization-key handshake (permanent and temporary keys), encrypted sessions with service messages, RPC correlation, `gzip_packed`, resend on rejected messages, update-state plumbing, encrypted session persistence, TL builders for user login with two-factor SRP, and an obfuscated transport verified against live data centres, all driven over a native TCP adapter. A schema-aware decoder covers the API layer for data-center configuration and update differences; a complete Telegram client, live login and multi-DC reconnection are still not implemented. APIs and defaults are provisional.
+mtcore is an open-source Rust toolkit for MTProto 2.0, maintained by the Smurf team. It provides transport framing, native TCP, authorization-key negotiation, encrypted sessions, RPC correlation, and reconnect handling for applications that need direct control over their MTProto stack.
 
-## Architecture and engineering
+The protocol core runs independently of the network adapter. Bounded parsing and deterministic simulation help integrators verify resource limits and connection behavior. The native CLI provides `mtcore check` to connect to a data centre and retrieve its configuration. See the [architecture overview](docs/architecture-overview.md).
 
-mtcore separates protocol processing from the network adapter and provides bounded parsing, deterministic simulation, and a Rust-native transport. See the [architecture overview](docs/architecture-overview.md) for diagrams, ownership boundaries, measured performance context, and current limitations. The project is under active development and has no independently established performance advantage over other clients.
 
 ## Performance
 
@@ -26,8 +25,7 @@ cores, which a SHA-256 baseline shows independently. Reproduce with
 
 ## Workspace
 
-- `mtcore-cli`: the `mtcore` binary, a single `check` command that connects, runs
-  `help.getConfig` and reports what came back.
+- `mtcore-cli`: the `mtcore` binary with `check` for configuration queries and `login` for the sign-in flow.
 - `mtcore-types`: shared `ResourceLimits` defaults and fields.
 - `mtcore-buffer`: a logically bounded byte buffer with optional shared logical-byte budget, head-offset consumption and occasional compaction.
 - `mtcore-tl`: a borrowed TL primitive reader and a bounded, fallible TL writer. It carries no schema; recursive decoding lives in `mtcore-schema`.
@@ -98,7 +96,8 @@ aarch64 one completes a live production handshake.
 
 ## Status
 
-Phase 01 is a foundation in progress, not a complete or production-ready phase. Implemented and locally verified: TL primitives and boundary/property tests, framing envelopes and independent CRC fixtures, bounded buffer integration, protocol transition table and tests, virtual-time simulator, benchmark harness, and short fuzz smoke runs. The MTProto layers on top of it — authorization-key handshake, MTProto 2.0 sessions, service messages and RPC correlation — are implemented and covered by local tests plus a byte-exact replay of the official handshake sample; see [MTProto layers](docs/mtproto-layers.md). A filtered workspace Miri run, advisory and license checks, and cross-platform CI have passed. Sustained fuzzing and full Telegram interoperability remain unverified. See [acceptance status](docs/phase-01-acceptance.md), [architecture](docs/architecture.md), [invariants](docs/invariants.md), [threat model](docs/threat-model.md), and [benchmarks](docs/benchmarks.md). The gaps that remain, with plans and acceptance tests, are listed in [open work](docs/remaining-work.md), and what blocks a tagged alpha is listed in [release blockers](docs/release-blockers.md). Implementations are not independently audited.
+The native client has completed authorization-key negotiation, encrypted ping, and configuration RPCs against Telegram test and production data centres. The login command implements sign-in and sealed session storage. Full account sign-in, session recovery and two-way messaging remain open verification items for a complete Telegram client. See [interop and release work](docs/remaining-work.md) and [Windows CI status](docs/windows-ci-status.md).
+
 
 ## Fuzzing
 
@@ -110,12 +109,8 @@ cargo +nightly fuzz run framing -- -max_total_time=10
 cargo +nightly fuzz run engine -- -max_total_time=10
 ```
 
-The project uses the existing `MIT OR Apache-2.0` package license designation. Dependency license policy is recorded in `deny.toml`; NCSA is allowed for the fuzzing toolchain. See `LICENSE-MIT` and `LICENSE-APACHE`.
+## License and affiliation
 
-## Telegram test-server experiment
+mtcore is maintained by the Smurf team and available under either the [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE). The repository's [dependency policy](deny.toml) records the licenses permitted for dependencies.
 
-A separate, optional [Telethon-based experiment](experiments/telegram-test-dc/README.md) can connect to Telegram test DC 2 and, only when explicitly requested, log in or send a message to the test account itself. It is not integrated with the Rust core.
-
-The native [TCP transport adapter](docs/network-adapter.md) has loopback tests, and `MtProtoClient` completes an authorization-key handshake, encrypted `ping`, `get_future_salts`, `help.getNearestDc` and `help.getConfig` against Telegram test DC 2 and production DC 2, over both the plain and the obfuscated transport. `auth.sendCode` framing is verified live; login, the two-factor step and media upload have not been run and need a test account. Persistent session recovery exists, and the data-centre list is parsed from the live configuration, but a real migration has not been observed.
-
-Windows backend and CI limitations are recorded in [Windows CI status](docs/windows-ci-status.md).
+mtcore is an independent project with no affiliation with or endorsement from Telegram. Telegram is referenced to describe protocol and API interoperability. Applications that connect to the Telegram API must obtain their own application ID and follow Telegram's API terms, including its requirements for disclosure, branding and basic client behavior. [Telegram API Terms of Service](https://core.telegram.org/api/terms)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Make disconnect recovery fixtures close the connection after the peer reads the request. The concurrent fixture now reports per-request delivery status and checks for duplicate execution.
+- Clarify the project scope, team attribution, dual licensing and Telegram API terms in the README.
+
 ## Unreleased
 
 ### Protocol

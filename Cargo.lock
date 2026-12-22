@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-benchmarks"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-crypto",
  "mtcore-framing",
@@ -221,14 +221,14 @@ dependencies = [
 
 [[package]]
 name = "mtcore-buffer"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-types",
 ]
 
 [[package]]
 name = "mtcore-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-client",
  "mtcore-crypto",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-client"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chacha20poly1305",
  "flate2",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-crypto"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aes",
  "getrandom 0.3.4",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-framing"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-buffer",
  "mtcore-types",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-inspector"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-client",
  "mtcore-protocol",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-integration-tests"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-client",
  "mtcore-crypto",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-network"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "flate2",
  "mtcore-buffer",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-protocol"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "flate2",
  "mtcore-crypto",
@@ -318,21 +318,21 @@ dependencies = [
 
 [[package]]
 name = "mtcore-schema"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-types",
 ]
 
 [[package]]
 name = "mtcore-schema-compiler"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-schema",
 ]
 
 [[package]]
 name = "mtcore-sim"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-buffer",
  "mtcore-framing",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "mtcore-storage"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-crypto",
  "mtcore-protocol",
@@ -351,14 +351,14 @@ dependencies = [
 
 [[package]]
 name = "mtcore-tl"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mtcore-types",
 ]
 
 [[package]]
 name = "mtcore-types"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "num-bigint"
