@@ -8,9 +8,9 @@ license.workspace = true
 [dependencies]
 zeroize = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-mtcore-crypto = { version = "0.1.0", path = "../mtcore-crypto" }
-mtcore-tl = { version = "0.1.0", path = "../mtcore-tl" }
-mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
+mtcore-crypto = { version = "0.1.0-alpha.1", path = "../mtcore-crypto" }
+mtcore-tl = { version = "0.1.0-alpha.1", path = "../mtcore-tl" }
+mtcore-types = { version = "0.1.0-alpha.1", path = "../mtcore-types" }
 
 [dev-dependencies]
-mtcore-schema = { version = "0.1.0", path = "../mtcore-schema" }
+mtcore-schema = { version = "0.1.0-alpha.1", path = "../mtcore-schema" }

@@ -10,7 +10,7 @@ name = "mtcore"
 path = "src/main.rs"
 
 [dependencies]
-mtcore-client = { version = "0.1.0", path = "../mtcore-client" }
-mtcore-crypto = { version = "0.1.0", path = "../mtcore-crypto" }
-mtcore-framing = { version = "0.1.0", path = "../mtcore-framing" }
-mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
+mtcore-client = { version = "0.1.0-alpha.1", path = "../mtcore-client" }
+mtcore-crypto = { version = "0.1.0-alpha.1", path = "../mtcore-crypto" }
+mtcore-framing = { version = "0.1.0-alpha.1", path = "../mtcore-framing" }
+mtcore-types = { version = "0.1.0-alpha.1", path = "../mtcore-types" }

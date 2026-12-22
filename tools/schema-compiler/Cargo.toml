@@ -7,4 +7,4 @@ license.workspace = true
 publish = false
 
 [dependencies]
-mtcore-schema = { version = "0.1.0", path = "../../crates/mtcore-schema" }
+mtcore-schema = { version = "0.1.0-alpha.1", path = "../../crates/mtcore-schema" }

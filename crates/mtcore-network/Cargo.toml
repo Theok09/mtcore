@@ -6,10 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-mtcore-buffer = { version = "0.1.0", path = "../mtcore-buffer" }
-mtcore-framing = { version = "0.1.0", path = "../mtcore-framing" }
-mtcore-crypto = { version = "0.1.0", path = "../mtcore-crypto" }
-mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
+mtcore-buffer = { version = "0.1.0-alpha.1", path = "../mtcore-buffer" }
+mtcore-framing = { version = "0.1.0-alpha.1", path = "../mtcore-framing" }
+mtcore-crypto = { version = "0.1.0-alpha.1", path = "../mtcore-crypto" }
+mtcore-types = { version = "0.1.0-alpha.1", path = "../mtcore-types" }
 
 [dev-dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

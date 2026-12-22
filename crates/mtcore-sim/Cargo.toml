@@ -6,10 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-mtcore-buffer = { version = "0.1.0", path = "../mtcore-buffer" }
-mtcore-framing = { version = "0.1.0", path = "../mtcore-framing" }
-mtcore-protocol = { version = "0.1.0", path = "../mtcore-protocol" }
-mtcore-types = { version = "0.1.0", path = "../mtcore-types" }
+mtcore-buffer = { version = "0.1.0-alpha.1", path = "../mtcore-buffer" }
+mtcore-framing = { version = "0.1.0-alpha.1", path = "../mtcore-framing" }
+mtcore-protocol = { version = "0.1.0-alpha.1", path = "../mtcore-protocol" }
+mtcore-types = { version = "0.1.0-alpha.1", path = "../mtcore-types" }
 
 [dev-dependencies]
-mtcore-tl = { version = "0.1.0", path = "../mtcore-tl" }
+mtcore-tl = { version = "0.1.0-alpha.1", path = "../mtcore-tl" }

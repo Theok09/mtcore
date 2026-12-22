@@ -7,9 +7,9 @@ license.workspace = true
 publish = false
 
 [dev-dependencies]
-mtcore-client = { version = "0.1.0", path = "../crates/mtcore-client" }
-mtcore-crypto = { version = "0.1.0", path = "../crates/mtcore-crypto" }
-mtcore-protocol = { version = "0.1.0", path = "../crates/mtcore-protocol" }
-mtcore-schema = { version = "0.1.0", path = "../crates/mtcore-schema" }
-mtcore-storage = { version = "0.1.0", path = "../crates/mtcore-storage" }
-mtcore-types = { version = "0.1.0", path = "../crates/mtcore-types" }
+mtcore-client = { version = "0.1.0-alpha.1", path = "../crates/mtcore-client" }
+mtcore-crypto = { version = "0.1.0-alpha.1", path = "../crates/mtcore-crypto" }
+mtcore-protocol = { version = "0.1.0-alpha.1", path = "../crates/mtcore-protocol" }
+mtcore-schema = { version = "0.1.0-alpha.1", path = "../crates/mtcore-schema" }
+mtcore-storage = { version = "0.1.0-alpha.1", path = "../crates/mtcore-storage" }
+mtcore-types = { version = "0.1.0-alpha.1", path = "../crates/mtcore-types" }
