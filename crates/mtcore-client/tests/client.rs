@@ -1681,6 +1681,10 @@ fn a_request_whose_body_left_the_outbox_is_not_retransmitted() {
     let handle = thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
         let mut server = mock_server(stream, 0x33, 4).handshake();
+        server
+            .stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
         let mut executed = 0usize;
         while let Some(messages) = server.expect_requests_ok() {
             for message in messages {
@@ -1712,6 +1716,7 @@ fn a_request_whose_body_left_the_outbox_is_not_retransmitted() {
         Err(ClientError::Unconfirmed { .. }) => {}
         other => panic!("expected an unconfirmed error, got {other:?}"),
     }
+    drop(client);
     assert_eq!(handle.join().expect("server"), 0);
 }
 
